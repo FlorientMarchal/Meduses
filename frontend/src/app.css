@@ -1,0 +1,21 @@
+:root {
+  --bg: #f5f7fa;
+  --text: #1a1a1a;
+  --panel: #ffffff;
+  --gap: 1rem;
+}
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
