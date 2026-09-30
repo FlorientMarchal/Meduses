@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import mysql.connector
 import h3
+from datetime import date 
 
 app = FastAPI()
 
@@ -31,6 +32,34 @@ def query(sql):
     cursor.close()
     conn.close()
     return rows
+
+def get_neighbors(lat, long, ref_date, radius, time_window):
+    d=load_data()
+    res=[]
+    for station_id, days in d["dates"].items():
+        lat_station, lon_station = d["coords"][station_id]
+        dist = h3.great_circle_distance((lat,long),(lat_station,lon_station), unit="km")
+        if dist>radius:
+            continue
+        ecarts=[]
+        for i in days:
+            ecart=abs((i-ref_date).days)
+            if ecart<= time_window:
+                ecarts.append(ecart)
+        if len(ecarts)==0:
+            continue
+        count=len(ecarts)
+        gap=min(ecarts)
+        res.append({
+            "id":d["numbers"][station_id],
+            "lat":lat_station,
+            "lon":lon_station,
+            "count": count,
+            "gap": gap,
+            "dist": dist
+        })
+    return res
+
 
 
 def get_h3(lat_max, lon_min, lat_min, lon_max, res):
@@ -92,14 +121,20 @@ def load_data():
     numbers = {}
     for number, station_id in enumerate(station_ids):
         numbers[station_id] = number
-
+    rows = query("SELECT station_id, fieldwork_date FROM Observation")
+    dates={}
+    for station_id, day in rows:
+        if station_id not in dates:
+            dates[station_id]=[]
+        dates[station_id].append(day)
     data = {
         "coords": coords,
         "cell_index": cell_index,
         "obs": obs,
         "boundaries": {},
         "station_ids": station_ids,
-        "numbers": numbers
+        "numbers": numbers,
+        "dates": dates
     }
     return data
 
@@ -141,12 +176,16 @@ def years():
 
 
 @app.get("/api/calendar")
-def calendar(lat_max: float = None, lon_min: float = None, lat_min: float = None, lon_max: float = None):
+def calendar(lat_max: float = None, lon_min: float = None, lat_min: float = None, lon_max: float = None,
+             center_lat: float = None, center_lon: float = None, radius: float = None):
     d = load_data()
     counts = {}
     for station_id, obs_list in d["obs"].items():
         lat, lon = d["coords"][station_id]
-        if lat_max is not None:
+        if center_lat is not None:
+            if h3.great_circle_distance((center_lat, center_lon), (lat, lon), unit="km") > radius:
+                continue
+        elif lat_max is not None:
             if lat > lat_max or lat < lat_min or lon < lon_min or lon > lon_max:
                 continue
         for year, month, n in obs_list:
@@ -248,5 +287,23 @@ def hexagons(res: int, ranges: str = ""):
         })
     return result
 
+@app.get("/api/station/{number}/dates")
+def station_dates(number:int):
+    d=load_data()
+    station_id=d["station_ids"][number]
+    counts={}
+    for day in d["dates"].get(station_id,[]):
+        counts[day]=counts.get(day,0)+1
+    days = sorted(counts,reverse=True)
+    return{
+        "station_id": station_id,
+        "dates":[{"date": day.isoformat(), "count": counts[day]} for day in days]
+    }
+
+@app.get("/api/neighbors/{number}")
+def neighbors(number:int, ref:str, radius:float=50, window:int=30):
+    d = load_data()
+    lat,lon = d["coords"][d["station_ids"][number]]
+    return get_neighbors(lat, lon, date.fromisoformat(ref), radius, window)    
 
 load_data()

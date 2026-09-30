@@ -12,7 +12,7 @@
   const PALETTE = d3.schemeTableau10
   const YEAR_ROW = MONTHS_H + 3
 
-  let { selections, multiple, onselect, bounds, yearFirst, yearLast } = $props()
+  let { selections, multiple, onselect, bounds, yearFirst, yearLast, neighborCenter = null, neighborRadius = null } = $props()
 
   let years = $derived(d3.range(yearFirst, yearLast + 1))
   let counts = $state({})
@@ -26,12 +26,14 @@
 
   let request = 0
 
-  async function load(b) {
+  async function load(b, center, radius) {
     request++
     const myRequest = request
 
     let url = `${API}/calendar`
-    if (b) {
+    if (center) {
+      url += `?center_lat=${center.lat}&center_lon=${center.lon}&radius=${radius}`
+    } else if (b) {
       url += `?lat_max=${b.lat_max}&lon_min=${b.lon_min}&lat_min=${b.lat_min}&lon_max=${b.lon_max}`
     }
     const response = await fetch(url)
@@ -57,7 +59,7 @@
   }
 
   $effect(() => {
-    load(bounds)
+    load(bounds, neighborCenter, neighborRadius)
   })
 
   function cellColor(year, m) {

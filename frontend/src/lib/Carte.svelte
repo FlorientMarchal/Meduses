@@ -10,7 +10,9 @@
   const RADIUS_MAX = 9
   const STROKE = 0.5
 
-  let { showHex = false, showTips = false, colorBy = null, colorValues = [], selectionLabels = [], ranges = '', bounds = $bindable(null) } = $props()
+  let { showHex = false, showTips = false, colorBy = null, colorValues = [], selectionLabels = [], ranges = '',
+      bounds = $bindable(null), neighborMode = false, radius = 50, windowDays = 30, refDate = null,
+      focus = $bindable(null) } = $props()
 
   let svgEl = $state()
   let canvasEl = $state()
@@ -26,6 +28,21 @@
     return found ? found.d : null
   }
 
+  function onClick(event){
+    if(!neighborMode)return
+    const [mx,my]=d3.pointer(event, svgEl)
+    const d = findNearestPoint(mx,my)
+    if (d != null) focus=d
+  }
+
+  function drawRadius(center) {
+    if (center === null) {
+      neighborLayer.attr('d', null)
+      return
+    }
+    const circle = d3.geoCircle().center([center.lon, center.lat]).radius(radius / 111.2)
+    neighborLayer.attr('d', path(circle()))
+  }
   function onMouseMove(event) {
     if (!showTips || quadtree === null) return
     const [mx, my] = d3.pointer(event, svgEl)
@@ -59,10 +76,7 @@
   const MONTHS = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
     'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc']
 
-  const MAX_DISTINCT = 10
   const PALETTE = d3.schemeTableau10
-
-  let distinct = $derived(colorValues.length <= MAX_DISTINCT)
 
   function valueName(v) {
     return colorBy === 'month' ? MONTHS[v - 1] : v
@@ -72,10 +86,34 @@
     return PALETTE[i % PALETTE.length]
   }
 
+  function scaleInterpolator() {
+    return colorBy === 'month' ? d3.interpolateBlues : d3.interpolateGreens
+  }
+
   function valueColor(v) {
-    const position = colorValues.indexOf(v)
-    if (distinct) return PALETTE[position]
-    return d3.interpolateTurbo(0.1 + 0.8 * position / (colorValues.length - 1))
+    const interpolate = scaleInterpolator()
+    if (colorBy === 'month') return interpolate(0.15 + 0.8 * (v - 1) / 11)
+    const span = colorValues.length - 1
+    const position = span > 0 ? colorValues.indexOf(v) / span : 0
+    return interpolate(0.15 + 0.8 * position)
+  }
+
+  function barGradient() {
+    const interpolate = scaleInterpolator()
+    const steps = 12
+    const stops = Array.from({ length: steps }, (_, i) => interpolate(0.15 + 0.8 * i / (steps - 1)))
+    return `linear-gradient(to right, ${stops.join(', ')})`
+  }
+
+  // plus l'écart est petit, plus le point est foncé
+  function gapColor(gap) {
+    return d3.interpolateRdPu(1 - 0.7 * gap / windowDays)
+  }
+
+  function gapGradient() {
+    const steps = 12
+    const stops = Array.from({ length: steps }, (_, i) => gapColor(windowDays * i / (steps - 1)))
+    return `linear-gradient(to right, ${stops.join(', ')})`
   }
 
   let width = 0
@@ -83,6 +121,7 @@
   let projection
   let path
   let hexLayer
+  let neighborLayer
   let ctx
   let ratio = 1
   let drawn = []
@@ -140,6 +179,13 @@
     hexLayer = zoomGroup.append('g')
       .attr('pointer-events', 'none')
 
+    neighborLayer = zoomGroup.append('path')
+      .attr('fill', 'rgba(0, 0, 0, 0.05)')
+      .attr('stroke', '#333')
+      .attr('stroke-dasharray', '4 3')
+      .attr('vector-effect', 'non-scaling-stroke')
+      .attr('pointer-events', 'none')
+    
     ctx = canvasEl.getContext('2d')
 
     zoom = d3.zoom()
@@ -159,6 +205,7 @@
     svg.call(zoom)
     svg.on('mousemove.tip', onMouseMove)
     svg.on('mouseleave.tip', () => { hovered = null; tip = null })
+    svg.on('click.neighbor', onClick)
 
     resize()
     const observer = new ResizeObserver(resize)
@@ -192,12 +239,14 @@
         const sx = transform.x + p.x * transform.k
         const sy = transform.y + p.y * transform.k
         if (sx < -r || sx > width + r || sy < -r || sy > height + r) continue
+        ctx.globalAlpha = p.faded ? 0.2 : 1
         ctx.fillStyle = p.color
         ctx.beginPath()
         ctx.arc(sx, sy, r, 0, 2 * Math.PI)
         ctx.fill()
         ctx.stroke()
       }
+      ctx.globalAlpha = 1
     })
   }
 
@@ -210,19 +259,40 @@
 
     const topLeft = projection.invert(transform.invert([0, 0]))
     const bottomRight = projection.invert(transform.invert([width, height]))
-
     bounds = { lat_max: topLeft[1], lon_min: topLeft[0], lat_min: bottomRight[1], lon_max: bottomRight[0] }
 
-    const url = `${API}/stations?ranges=${ranges}&res=${getResolution()}`
+    const center = focus
+    const active = neighborMode && center !== null
+    if (active && refDate === null) return   // on attend que les dates soient chargées
+
+    const stationsUrl = `${API}/stations?ranges=${ranges}&res=${getResolution()}`
       + `&lat_max=${topLeft[1]}&lon_min=${topLeft[0]}`
       + `&lat_min=${bottomRight[1]}&lon_max=${bottomRight[0]}`
 
-    const response = await fetch(url)
-    const points = await response.json()
+    // on charge toujours les stations visibles, et en plus les voisins si le mode est actif
+    let points = []
+    let neighbors = []
+    if (active) {
+      const neighborsUrl = `${API}/neighbors/${center.id}?ref=${refDate}&radius=${radius}&window=${windowDays}`
+      const [r1, r2] = await Promise.all([fetch(stationsUrl), fetch(neighborsUrl)])
+      points = await r1.json()
+      neighbors = await r2.json()
+    } else {
+      const response = await fetch(stationsUrl)
+      points = await response.json()
+    }
     if (myRequest !== pointsRequest) return
 
+    drawRadius(active ? center : null)
+
+    // les stations qui sont des voisins ne doivent pas être dessinées deux fois
+    const neighborIds = new Set(neighbors.map(d => d.id))
+    const background = points.filter(d => !neighborIds.has(d.id))
+
     const countColor = d3.scaleSequentialSqrt(d3.interpolateYlOrRd)
-      .domain([0, d3.max(points, d => d.count)])
+      .domain([0, d3.max(points, d => d.count) || 1])
+    const gapColor = gap => d3.interpolateRdPu(1 - 0.7 * gap / windowDays)
+
     function pointColor(d) {
       if (colorBy === 'year') return valueColor(d.year)
       if (colorBy === 'month') return valueColor(d.month)
@@ -230,11 +300,21 @@
       return countColor(d.count)
     }
 
-    points.sort((a, b) => a.count - b.count)
-    drawn = points.map(d => {
+    function makePoint(d, color, faded) {
       const [x, y] = projection([d.lon, d.lat])
-      return { x, y, color: pointColor(d), d }
-    })
+      return { x, y, color, d, faded, isRef: active && d.id === center.id }
+    }
+
+    background.sort((a, b) => a.count - b.count)
+    neighbors.sort((a, b) => b.gap - a.gap)
+
+    drawn = [
+      // d'abord le fond : en gris si on est en mode voisins, sinon couleurs normales
+      ...background.map(d => makePoint(d, active ? '#888' : pointColor(d), active)),
+      // puis les voisins par-dessus
+      ...neighbors.map(d => makePoint(d, gapColor(d.gap), false))
+    ]
+
     quadtree = d3.quadtree().x(p => p.x).y(p => p.y).addAll(drawn)
     detailCache = new Map()
     hovered = null
@@ -282,6 +362,11 @@
   $effect(() => {
     ranges
     colorBy
+    neighborMode
+    focus
+    refDate
+    radius
+    windowDays
     if (hexLayer) {
       untrack(() => {
         loadPoints()
@@ -303,19 +388,21 @@
       {/each}
     </div>
   {/if}
-  {#if colorBy !== null}
+  {#if neighborMode && focus}
+    <div class="legend">
+      <span>0 j</span>
+      <div class="bar" style="background: {gapGradient()}"></div>
+      <span>± {windowDays} j</span>
+    </div>
+  {:else if colorBy !== null}
     <div class="legend">
       {#if colorBy === 'selection'}
         {#each selectionLabels as text, i}
           <span class="swatch"><i style="background: {selectionColor(i)}"></i>{text}</span>
         {/each}
-      {:else if distinct}
-        {#each colorValues as v}
-          <span class="swatch"><i style="background: {valueColor(v)}"></i>{valueName(v)}</span>
-        {/each}
       {:else}
         <span>{valueName(colorValues[0])}</span>
-        <div class="bar"></div>
+        <div class="bar" style="background: {barGradient()}"></div>
         <span>{valueName(colorValues[colorValues.length - 1])}</span>
       {/if}
     </div>
@@ -372,7 +459,6 @@
   .bar {
     width: 140px;
     height: 10px;
-    background: linear-gradient(to right, #4145ab, #4675ed, #39a2fc, #1bcfd4, #24eca6, #61fc6c, #a4fc3b, #d1e834, #f3c63a, #fe9b2d, #f36315, #d93806);
   }
   svg,
   canvas {

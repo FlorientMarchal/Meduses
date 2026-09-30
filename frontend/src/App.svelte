@@ -12,6 +12,14 @@
   let colorPoints = $state(false)
   let multiple = $state(false)
   let showTips = $state(false)
+  let voisins=$state(false)
+  let radius = $state(50)
+  let windowDays = $state(30)
+  let focus = $state(null)        
+  let stationName = $state('')
+  let stationDates = $state([])
+  let refDate = $state(null)     
+
 
   let yearFirst = $state(0)
   let yearLast = $state(0)
@@ -77,6 +85,26 @@
     if (selections.length === 1) return selectionLabel(selections[0])
     return `${selections.length} sélections`
   }
+
+  $effect(()=>{
+    if (!voisins) focus = null
+  })
+
+  $effect(() => {
+    refDate = null
+    stationDates = []
+    if (focus !== null) loadDates(focus.id)
+  })
+
+  async function loadDates(id){
+    const response = await fetch(`${API}/station/${id}/dates`)
+    const data = await response.json()
+    if (focus === null || focus.id !== id)
+      return
+    stationName= data.station_id
+    stationDates=data.dates
+    refDate=data.dates.length>0 ? data.dates[0].date:null
+  }
 </script>
 
 <div class="page">
@@ -102,6 +130,35 @@
       <input type="checkbox" bind:checked={multiple} />
       Ajouter plusieurs sélections
     </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={voisins} />
+      Affichage voisins
+    </label>
+    {#if voisins}
+  <div class="neighbor">
+    <label>Rayon : {radius} km
+      <input type="range" min="5" max="300" step="5" bind:value={radius} />
+    </label>
+    <label>Fenêtre : ± {windowDays} jours
+      <input type="range" min="1" max="90" bind:value={windowDays} />
+    </label>
+    {#if focus}
+        <div>Station : {stationName}</div>
+        {#if stationDates.length === 0}
+          <div>Aucune date pour cette station</div>
+        {:else}
+          <select bind:value={refDate}>
+            {#each stationDates as d}
+              <option value={d.date}>{d.date} ({d.count} obs.)</option>
+            {/each}
+          </select>
+        {/if}
+        <button onclick={() => focus = null}>Quitter les voisins</button>
+      {:else}
+        <div>Clique sur un point de la carte</div>
+      {/if}
+    </div>
+  {/if}
     {#if selections.length > 1 || (multiple && selections.length > 0)}
       <ul class="chips">
         {#each selections as r, i}
@@ -120,12 +177,14 @@
   </aside>
 
   <main class="map-area">
-    <Carte bind:bounds {showHex} {showTips} {colorBy} {colorValues} {ranges} selectionLabels={selections.map(selectionLabel)} />
+<Carte bind:bounds bind:focus neighborMode={voisins} {radius} {windowDays} {refDate}
+  {showHex} {showTips} {colorBy} {colorValues} {ranges} selectionLabels={selections.map(selectionLabel)} />
   </main>
 
   <section class="heatmap-area">
     {#if yearsLoaded}
-      <Heatmap {bounds} {yearFirst} {yearLast} {selections} {multiple} onselect={list => selections = list} />
+      <Heatmap {bounds} {yearFirst} {yearLast} {selections} {multiple} onselect={list => selections = list}
+        neighborCenter={voisins && focus ? focus : null} neighborRadius={radius} />
     {/if}
   </section>
 </div>
@@ -211,6 +270,17 @@
   .chips .text {
     flex: 1;
   }
+  .neighbor {
+  margin-top: 0.6rem;
+  font-size: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.neighbor input,
+.neighbor select {
+  width: 100%;
+}
   button.x {
     width: auto;
     padding: 0 0.5rem;
@@ -225,6 +295,8 @@
     opacity: 0.4;
     cursor: default;
   }
+
+
 
   @media (max-width: 1000px) {
     .page {
