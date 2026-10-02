@@ -11,12 +11,11 @@
   const STROKE = 0.5
 
   let { showHex = false, showTips = false, colorBy = null, colorValues = [], selectionLabels = [], ranges = '',
-      bounds = $bindable(null), neighborMode = false, radius = 50, windowDays = 30, refDate = null,
+      view = $bindable(null), species = '', neighborMode = false, radius = 50, windowDays = 30, refDate = null,
       focus = $bindable(null) } = $props()
 
   let svgEl = $state()
   let canvasEl = $state()
-
   let tip = $state(null)
   let quadtree = null
   let hovered = null
@@ -28,11 +27,11 @@
     return found ? found.d : null
   }
 
-  function onClick(event){
-    if(!neighborMode)return
-    const [mx,my]=d3.pointer(event, svgEl)
-    const d = findNearestPoint(mx,my)
-    if (d != null) focus=d
+  function onClick(event) {
+    if (!neighborMode || quadtree === null) return
+    const [mx, my] = d3.pointer(event, svgEl)
+    const d = findNearestPoint(mx, my)
+    if (d !== null) focus = d
   }
 
   function drawRadius(center) {
@@ -43,17 +42,16 @@
     const circle = d3.geoCircle().center([center.lon, center.lat]).radius(radius / 111.2)
     neighborLayer.attr('d', path(circle()))
   }
+
   function onMouseMove(event) {
     if (!showTips || quadtree === null) return
     const [mx, my] = d3.pointer(event, svgEl)
     const d = findNearestPoint(mx, my)
-
     if (d === null) {
       hovered = null
       tip = null
       return
     }
-
     if (d !== hovered) {
       hovered = d
       loadStationDetail(d)
@@ -65,7 +63,7 @@
   async function loadStationDetail(d) {
     const key = `${d.id}|${ranges}`
     if (detailCache.has(key)) return
-    const response = await fetch(`${API}/station/${d.id}?ranges=${ranges}`)
+    const response = await fetch(`${API}/station/${d.id}?ranges=${ranges}&species=${species}`)
     const detail = await response.json()
     const counts = colorBy === 'month' ? detail.by_month : detail.by_year
     detail.lines = Object.entries(counts).map(([k, n]) => `${colorBy === 'month' ? MONTHS[k - 1] : k} : ${n}`)
@@ -73,8 +71,8 @@
     if (hovered === d && tip) tip = { ...tip, name: detail.station_id, lines: detail.lines }
   }
 
-  const MONTHS = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
-    'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc']
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
   const PALETTE = d3.schemeTableau10
 
@@ -105,7 +103,6 @@
     return `linear-gradient(to right, ${stops.join(', ')})`
   }
 
-  // plus l'écart est petit, plus le point est foncé
   function gapColor(gap) {
     return d3.interpolateRdPu(1 - 0.7 * gap / windowDays)
   }
@@ -185,7 +182,7 @@
       .attr('stroke-dasharray', '4 3')
       .attr('vector-effect', 'non-scaling-stroke')
       .attr('pointer-events', 'none')
-    
+
     ctx = canvasEl.getContext('2d')
 
     zoom = d3.zoom()
@@ -247,6 +244,15 @@
         ctx.stroke()
       }
       ctx.globalAlpha = 1
+
+      const refPoint = drawn.find(p => p.isRef)
+      if (refPoint) {
+        ctx.lineWidth = 2 / scale
+        ctx.strokeStyle = '#000'
+        ctx.beginPath()
+        ctx.arc(transform.x + refPoint.x * transform.k, transform.y + refPoint.y * transform.k, r * 1.8, 0, 2 * Math.PI)
+        ctx.stroke()
+      }
     })
   }
 
@@ -259,21 +265,28 @@
 
     const topLeft = projection.invert(transform.invert([0, 0]))
     const bottomRight = projection.invert(transform.invert([width, height]))
-    bounds = { lat_max: topLeft[1], lon_min: topLeft[0], lat_min: bottomRight[1], lon_max: bottomRight[0] }
 
     const center = focus
     const active = neighborMode && center !== null
-    if (active && refDate === null) return   // on attend que les dates soient chargées
 
-    const stationsUrl = `${API}/stations?ranges=${ranges}&res=${getResolution()}`
+    let newView
+    if (active) {
+      newView = { center_lat: center.lat, center_lon: center.lon, radius }
+    } else {
+      newView = { lat_max: topLeft[1], lon_min: topLeft[0], lat_min: bottomRight[1], lon_max: bottomRight[0] }
+    }
+    if (JSON.stringify(newView) !== JSON.stringify(view)) view = newView
+
+    if (active && refDate === null) return
+
+    const stationsUrl = `${API}/stations?ranges=${ranges}&species=${species}&res=${getResolution()}`
       + `&lat_max=${topLeft[1]}&lon_min=${topLeft[0]}`
       + `&lat_min=${bottomRight[1]}&lon_max=${bottomRight[0]}`
 
-    // on charge toujours les stations visibles, et en plus les voisins si le mode est actif
     let points = []
     let neighbors = []
     if (active) {
-      const neighborsUrl = `${API}/neighbors/${center.id}?ref=${refDate}&radius=${radius}&window=${windowDays}`
+      const neighborsUrl = `${API}/neighbors/${center.id}?ref=${refDate}&radius=${radius}&window=${windowDays}&species=${species}`
       const [r1, r2] = await Promise.all([fetch(stationsUrl), fetch(neighborsUrl)])
       points = await r1.json()
       neighbors = await r2.json()
@@ -285,13 +298,11 @@
 
     drawRadius(active ? center : null)
 
-    // les stations qui sont des voisins ne doivent pas être dessinées deux fois
     const neighborIds = new Set(neighbors.map(d => d.id))
     const background = points.filter(d => !neighborIds.has(d.id))
 
     const countColor = d3.scaleSequentialSqrt(d3.interpolateYlOrRd)
       .domain([0, d3.max(points, d => d.count) || 1])
-    const gapColor = gap => d3.interpolateRdPu(1 - 0.7 * gap / windowDays)
 
     function pointColor(d) {
       if (colorBy === 'year') return valueColor(d.year)
@@ -309,9 +320,7 @@
     neighbors.sort((a, b) => b.gap - a.gap)
 
     drawn = [
-      // d'abord le fond : en gris si on est en mode voisins, sinon couleurs normales
       ...background.map(d => makePoint(d, active ? '#888' : pointColor(d), active)),
-      // puis les voisins par-dessus
       ...neighbors.map(d => makePoint(d, gapColor(d.gap), false))
     ]
 
@@ -325,20 +334,16 @@
   async function loadHexagons() {
     hexRequest++
     const myRequest = hexRequest
-
     if (!showHex) {
       hexLayer.selectAll('path').remove()
       return
     }
-
-    const url = `${API}/hexagons/${getResolution()}?ranges=${ranges}`
+    const url = `${API}/hexagons/${getResolution()}?ranges=${ranges}&species=${species}`
     const response = await fetch(url)
     const hexagons = await response.json()
     if (myRequest !== hexRequest) return
-
     const color = d3.scaleSequentialSqrt(d3.interpolateYlGn)
       .domain([0, d3.max(hexagons, d => d.count)])
-
     hexLayer.selectAll('path')
       .data(hexagons)
       .join('path')
@@ -349,7 +354,6 @@
       .attr('stroke-width', 0.5)
       .attr('vector-effect', 'non-scaling-stroke')
   }
-
   $effect(() => {
     showHex
     if (hexLayer) untrack(() => loadHexagons())
@@ -358,10 +362,10 @@
   $effect(() => {
     if (!showTips) tip = null
   })
-
   $effect(() => {
     ranges
     colorBy
+    species
     neighborMode
     focus
     refDate
@@ -390,9 +394,9 @@
   {/if}
   {#if neighborMode && focus}
     <div class="legend">
-      <span>0 j</span>
+      <span>0 d</span>
       <div class="bar" style="background: {gapGradient()}"></div>
-      <span>± {windowDays} j</span>
+      <span>± {windowDays} d</span>
     </div>
   {:else if colorBy !== null}
     <div class="legend">

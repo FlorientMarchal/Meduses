@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import h3
 import mysql.connector
@@ -10,7 +11,8 @@ db_config = {
     'database': 'meduses'
 }
 
-csv = "../data/BD_Cnidaria_Ctenophora.csv"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+csv = os.path.join(BASE_DIR, "..", "data", "BD_Cnidaria_Ctenophora.csv")
 
 df = pd.read_csv(csv, sep=";", na_values=['NA', '', 'null', 'NULL'], low_memory=False)
 df.columns = df.columns.str.strip()
@@ -19,13 +21,11 @@ for col in df.select_dtypes(include=['object', 'string']).columns:
     df[col] = df[col].astype(str).str.strip()
     df[col] = df[col].replace({'nan': None, 'None': None})
 
-def parse_date(date_str):
-    if not date_str or pd.isna(date_str):
-        return None
-    date = pd.to_datetime(date_str, dayfirst=True, format='mixed', errors='coerce')
-    if pd.isna(date):
-        return None
-    return date.strftime('%Y-%m-%d')
+df = df.dropna(subset=['Fieldwork_year_value', 'Fieldwork_month_value', 'Fieldwork_day_value'])
+df['Fieldwork_year_value'] = df['Fieldwork_year_value'].astype(int)
+df['Fieldwork_month_value'] = df['Fieldwork_month_value'].astype(int)
+df['Fieldwork_day_value'] = df['Fieldwork_day_value'].astype(int)
+df = df[(df['Fieldwork_year_value'] >= 2004) & (df['Fieldwork_year_value'] <= 2026)]
 
 def get_h3(lat, lng, res):
     if pd.notna(lat) and pd.notna(lng):
@@ -45,6 +45,7 @@ def clean_value(val, is_int=False, is_float=False):
 
 conn = mysql.connector.connect(**db_config)
 cursor = conn.cursor()
+
 
 taxa_df = df[['WORMS_ID', 'WORMS_phylum', 'WORMS_class', 'WORMS_order', 'WORMS_family', 'WORMS_genus', 'WORMS_species']].drop_duplicates(subset=['WORMS_ID'])
 query_taxa = """
@@ -132,7 +133,7 @@ cursor.executemany(query_station, station_data)
 
 query_obs = """
     INSERT IGNORE INTO Observation
-    (record_id, fieldwork_id, fieldwork_date, fieldwork_year, fieldwork_month, presence_absence, worms_id, station_id, project_id)
+    (record_id, fieldwork_id, fieldwork_year, fieldwork_month, fieldwork_day, presence_absence, worms_id, station_id, project_id)
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 obs_data = []
@@ -140,9 +141,9 @@ for _, row in df.iterrows():
     obs_data.append((
         clean_value(row['Jellyfish_record_ID']),
         clean_value(row['Fieldwork_ID']),
-        parse_date(row['Fieldwork_date']),
         clean_value(row['Fieldwork_year_value'], is_int=True),
         clean_value(row['Fieldwork_month_value'], is_int=True),
+        clean_value(row['Fieldwork_day_value'], is_int=True),
         clean_value(row['Presence_Absence'], is_int=True) or 1,
         clean_value(row['WORMS_ID']),
         clean_value(row['Sampling_station_ID']),

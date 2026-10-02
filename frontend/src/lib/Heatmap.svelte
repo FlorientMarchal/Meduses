@@ -2,8 +2,8 @@
   import * as d3 from 'd3'
 
   const API = 'http://127.0.0.1:8000/api'
-  const MONTHS = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
-    'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc']
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
   const CELL_W = 12
   const CELL_H = 3
@@ -12,7 +12,7 @@
   const PALETTE = d3.schemeTableau10
   const YEAR_ROW = MONTHS_H + 3
 
-  let { selections, multiple, onselect, bounds, yearFirst, yearLast, neighborCenter = null, neighborRadius = null } = $props()
+  let { selections, multiple, onselect, view = null, species = '', yearFirst, yearLast } = $props()
 
   let years = $derived(d3.range(yearFirst, yearLast + 1))
   let counts = $state({})
@@ -26,20 +26,18 @@
 
   let request = 0
 
-  async function load(b, center, radius) {
+  async function load(v, sp) {
     request++
     const myRequest = request
-
-    let url = `${API}/calendar`
-    if (center) {
-      url += `?center_lat=${center.lat}&center_lon=${center.lon}&radius=${radius}`
-    } else if (b) {
-      url += `?lat_max=${b.lat_max}&lon_min=${b.lon_min}&lat_min=${b.lat_min}&lon_max=${b.lon_max}`
+    let url = `${API}/calendar?species=${sp}`
+    if (v) {
+      for (const [key, value] of Object.entries(v)) {
+        url += `&${key}=${value}`
+      }
     }
     const response = await fetch(url)
     const data = await response.json()
     if (myRequest !== request) return
-
     const c = {}
     const yc = {}
     for (const d of data) {
@@ -59,7 +57,7 @@
   }
 
   $effect(() => {
-    load(bounds, neighborCenter, neighborRadius)
+    load(view, species)
   })
 
   function cellColor(year, m) {
@@ -158,7 +156,6 @@
     hoverYear = cell.year
     hoverMonth = cell.month
     moveDrag(cell.year, cell.month)
-
     tip = { x: event.clientX - box.left, y: event.clientY - box.top, text: getTipText(cell.year, cell.month) }
   }
 
@@ -217,7 +214,7 @@
         <text x={LEFT - 3} y={i * CELL_H + CELL_H - 1} text-anchor="end">{name}</text>
       {/if}
     {/each}
-    <text x={LEFT - 3} y={YEAR_ROW + CELL_H - 1} text-anchor="end">Année</text>
+    <text x={LEFT - 3} y={YEAR_ROW + CELL_H - 1} text-anchor="end">Year</text>
 
     {#each years as year, i}
       {#each MONTHS as name, m}
@@ -266,7 +263,7 @@
   {/if}
 </div>
 {:else}
-  <p>Chargement…</p>
+  <p>Loading…</p>
 {/if}
 
 <style>
