@@ -25,10 +25,10 @@ db_config = {
 data = None
 
 
-def query(sql):
+def query(sql, params=None):
     conn = mysql.connector.connect(**db_config)
     cursor = conn.cursor()
-    cursor.execute(sql)
+    cursor.execute(sql, params)
     rows = cursor.fetchall()
     cursor.close()
     conn.close()
@@ -420,6 +420,26 @@ def station_detail(number: int, ranges: str = "", species: str = ""):
         by_month[o["month"]] = by_month.get(o["month"], 0) + o["n"]
 
     return {"station_id": station_id, "by_year": by_year, "by_month": by_month}
+
+
+@app.get("/api/station/{number}/records")
+def station_records(number: int, ranges: str = "", species: str = ""):
+    d = load_data()
+    f = make_filters(ranges=ranges, species=species)
+    station_id = d["station_ids"][number]
+
+    rows = query(
+        "SELECT record_id, fieldwork_year, fieldwork_month, worms_id FROM Observation WHERE station_id = %s",
+        (station_id,)
+    )
+
+    record_ids = []
+    for record_id, year, month, worms_id in rows:
+        o = {"year": year, "month": month, "date": None, "species": str(worms_id)}
+        if matches_filters(o, f):
+            record_ids.append(record_id)
+
+    return {"station_id": station_id, "record_ids": record_ids}
 
 
 @app.get("/api/station/{number}/dates")
