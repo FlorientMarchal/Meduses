@@ -14,15 +14,24 @@
       view = $bindable(null), species = '', neighborMode = false, radius = 50, windowDays = 30, refDate = null,
       focus = $bindable(null) } = $props()
 
-  let wrapperEl = $state()
   let svgEl = $state()
+  let canvasEl = $state()
   let tip = $state(null)
+  let quadtree = null
   let hovered = null
   let detailCache = new Map()
 
-  // Clic sur un point : il devient le centre des voisins
-  function onPointClick(event, p) {
-    if (neighborMode) focus = p.d
+  function findNearestPoint(mx, my) {
+    const [x, y] = transform.invert([mx, my])
+    const found = quadtree.find(x, y, 6 / transform.k)
+    return found ? found.d : null
+  }
+
+  function onClick(event) {
+    if (!neighborMode || quadtree === null) return
+    const [mx, my] = d3.pointer(event, svgEl)
+    const d = findNearestPoint(mx, my)
+    if (d !== null) focus = d
   }
 
   function drawRadius(center) {
@@ -34,21 +43,21 @@
     neighborLayer.attr('d', path(circle()))
   }
 
-  function onPointMove(event, p) {
-    if (!showTips) return
-    const d = p.d
-    const [x, y] = d3.pointer(event, wrapperEl)
+  function onMouseMove(event) {
+    if (!showTips || quadtree === null) return
+    const [mx, my] = d3.pointer(event, svgEl)
+    const d = findNearestPoint(mx, my)
+    if (d === null) {
+      hovered = null
+      tip = null
+      return
+    }
     if (d !== hovered) {
       hovered = d
       loadStationDetail(d)
     }
     const detail = detailCache.get(`${d.id}|${ranges}`)
-    tip = { x, y, count: d.count, name: detail ? detail.station_id : '', lines: detail ? detail.lines : [] }
-  }
-
-  function onPointLeave() {
-    hovered = null
-    tip = null
+    tip = { x: mx * scale + offX, y: my * scale + offY, count: d.count, name: detail ? detail.station_id : '', lines: detail ? detail.lines : [] }
   }
 
   async function loadStationDetail(d) {
@@ -110,7 +119,10 @@
   let path
   let hexLayer
   let neighborLayer
-  let pointLayer
+  let ctx
+  let ratio = 1
+  let drawn = []
+  let transform = d3.zoomIdentity
   let zoomK = 1
 
   let svg
@@ -118,10 +130,26 @@
   let bordersPath
   let zoom
 
+  let scale = 1
+  let offX = 0
+  let offY = 0
+
+  function resize() {
+    const rect = svgEl.getBoundingClientRect()
+    if (rect.width === 0 || rect.height === 0) return
+    scale = Math.min(rect.width / width, rect.height / height)
+    offX = (rect.width - width * scale) / 2
+    offY = (rect.height - height * scale) / 2
+    canvasEl.width = rect.width * ratio
+    canvasEl.height = rect.height * ratio
+    drawPoints()
+  }
+
   onMount(() => {
     const rect = svgEl.getBoundingClientRect()
     width = rect.width
     height = rect.height
+    ratio = window.devicePixelRatio || 1
 
     projection = d3.geoMercator().fitExtent([[0, 0], [width, height]], BOUNDS)
     path = d3.geoPath(projection)
@@ -155,15 +183,16 @@
       .attr('vector-effect', 'non-scaling-stroke')
       .attr('pointer-events', 'none')
 
-    pointLayer = zoomGroup.append('g')
+    ctx = canvasEl.getContext('2d')
 
     zoom = d3.zoom()
       .scaleExtent([1, 256])
       .translateExtent([[0, 0], [width, height]])
       .on('zoom', event => {
         zoomGroup.attr('transform', event.transform)
+        transform = event.transform
         zoomK = event.transform.k
-        updatePointSize()
+        drawPoints()
       })
       .on('end', () => {
         loadPoints()
@@ -171,17 +200,60 @@
       })
 
     svg.call(zoom)
+    svg.on('mousemove.tip', onMouseMove)
+    svg.on('mouseleave.tip', () => { hovered = null; tip = null })
+    svg.on('click.neighbor', onClick)
+
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(svgEl)
+    return () => observer.disconnect()
   })
 
   function getResolution() {
     return Math.min(9, 2 + Math.floor(Math.log2(zoomK)))
   }
 
-  // Taille des points en pixels écran : on divise par le zoom car le groupe est agrandi
-  function updatePointSize() {
-    const size = Math.min(RADIUS_MAX, RADIUS * Math.pow(zoomK, 0.4))
-    pointLayer.selectAll('circle')
-      .attr('r', p => (p.isRef ? size * 1.5 : size) / zoomK)
+  function getPointRadius() {
+    return Math.min(RADIUS_MAX, RADIUS * Math.pow(zoomK, 0.4)) / scale
+  }
+
+  let drawing = false
+
+  function drawPoints() {
+    if (drawing) return
+    drawing = true
+    requestAnimationFrame(() => {
+      drawing = false
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height)
+      ctx.setTransform(ratio * scale, 0, 0, ratio * scale, ratio * offX, ratio * offY)
+      ctx.lineWidth = STROKE / scale
+      ctx.strokeStyle = 'rgba(40, 40, 40, 0.45)'
+
+      const r = getPointRadius()
+      for (const p of drawn) {
+        const sx = transform.x + p.x * transform.k
+        const sy = transform.y + p.y * transform.k
+        if (sx < -r || sx > width + r || sy < -r || sy > height + r) continue
+        ctx.globalAlpha = p.faded ? 0.2 : 1
+        ctx.fillStyle = p.color
+        ctx.beginPath()
+        ctx.arc(sx, sy, r, 0, 2 * Math.PI)
+        ctx.fill()
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
+
+      const refPoint = drawn.find(p => p.isRef)
+      if (refPoint) {
+        ctx.lineWidth = 2 / scale
+        ctx.strokeStyle = '#000'
+        ctx.beginPath()
+        ctx.arc(transform.x + refPoint.x * transform.k, transform.y + refPoint.y * transform.k, r * 1.8, 0, 2 * Math.PI)
+        ctx.stroke()
+      }
+    })
   }
 
   let pointsRequest = 0
@@ -191,7 +263,6 @@
     pointsRequest++
     const myRequest = pointsRequest
 
-    const transform = d3.zoomTransform(svgEl)
     const topLeft = projection.invert(transform.invert([0, 0]))
     const bottomRight = projection.invert(transform.invert([width, height]))
 
@@ -248,29 +319,16 @@
     background.sort((a, b) => a.count - b.count)
     neighbors.sort((a, b) => b.gap - a.gap)
 
-    const drawn = [
+    drawn = [
       ...background.map(d => makePoint(d, active ? '#888' : pointColor(d), active)),
       ...neighbors.map(d => makePoint(d, gapColor(d.gap), false))
     ]
 
-    pointLayer.selectAll('circle')
-      .data(drawn)
-      .join('circle')
-      .attr('cx', p => p.x)
-      .attr('cy', p => p.y)
-      .attr('fill', p => p.color)
-      .attr('fill-opacity', p => p.faded ? 0.2 : 1)
-      .attr('stroke', p => p.isRef ? '#000' : 'rgba(40, 40, 40, 0.45)')
-      .attr('stroke-width', p => p.isRef ? 2 : STROKE)
-      .attr('vector-effect', 'non-scaling-stroke')
-      .on('mousemove', onPointMove)
-      .on('mouseleave', onPointLeave)
-      .on('click', onPointClick)
-
-    updatePointSize()
+    quadtree = d3.quadtree().x(p => p.x).y(p => p.y).addAll(drawn)
     detailCache = new Map()
     hovered = null
     tip = null
+    drawPoints()
   }
 
   async function loadHexagons() {
@@ -322,8 +380,9 @@
   })
 </script>
 
-<div class="map-wrapper" bind:this={wrapperEl}>
+<div class="map-wrapper">
   <svg bind:this={svgEl}></svg>
+  <canvas bind:this={canvasEl}></canvas>
   {#if tip}
     <div class="tip" style="left: {tip.x + 12}px; top: {tip.y + 12}px">
       <strong>{tip.count} observation{tip.count > 1 ? 's' : ''}</strong>
@@ -405,9 +464,13 @@
     width: 140px;
     height: 10px;
   }
-  svg {
+  svg,
+  canvas {
     position: absolute;
     width: 100%;
     height: 100%;
+  }
+  canvas {
+    pointer-events: none;
   }
 </style>
