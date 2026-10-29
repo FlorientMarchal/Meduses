@@ -1,6 +1,6 @@
 # Jellyfish Dynamics
 
-🇫🇷 Français · [🇬🇧 English](README.md)
+[English](README.md) | **Français**
 
 Application web d'exploration des observations de méduses en Méditerranée (base Cnidaria / Ctenophora) et de leurs
 **flowmaps** : des cartes de flux qui montrent d'où peut venir une méduse observée en un point, d'après des trajectoires simulées.

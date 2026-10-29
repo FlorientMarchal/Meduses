@@ -1,6 +1,6 @@
 # Jellyfish Dynamics
 
-[🇫🇷 Français](README.fr.md) · 🇬🇧 English
+**English** | [Français](README.fr.md)
 
 Web application to explore jellyfish observations in the Mediterranean (Cnidaria / Ctenophora database) and their
 **flowmaps**: flow maps showing where a jellyfish observed at a given point may come from, based on simulated trajectories.
