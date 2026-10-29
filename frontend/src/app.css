@@ -3,6 +3,44 @@
   --text: #1a1a1a;
   --panel: #ffffff;
   --gap: 1rem;
+  --muted: #555;
+  --faint: #888;
+  --border: #ccc;
+  --border-2: #e5e5e5;
+  --card: #eef2f8;
+  --card-2: #f1f3f6;
+  --hover: #e6ebf2;
+  --button: rgba(40, 40, 40, 0.85);
+  --overlay: rgba(255, 255, 255, 0.88);
+  --overlay-strong: rgba(255, 255, 255, 0.97);
+  --sea: #cfe3f1;
+  --match-bg: #fff4e8;
+  --match-text: #a34a00;
+  --nodata: #eeeeee;
+  --flow-accent: #4338ca; /* même indigo que l'anneau des stations à flowmap */
+}
+
+/* Thème sombre : fond bleu ardoise, comme les figures (terres bleu acier, flux corail et bleu pâle) */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1b2631;
+  --text: #e7eef5;
+  --panel: #243445;
+  --muted: #aebdca;
+  --faint: #8fa2b3;
+  --border: #3d5266;
+  --border-2: #33475a;
+  --card: #263a4e;
+  --card-2: #2c4157;
+  --hover: #34506a;
+  --button: #3f5f7a;
+  --overlay: rgba(36, 52, 69, 0.9);
+  --overlay-strong: rgba(36, 52, 69, 0.97);
+  --sea: #2c3e50;
+  --match-bg: #3a3326;
+  --match-text: #ffb27a;
+  --nodata: #2f4256;
+  --flow-accent: #a5a0ff;
 }
 
 html, body {
@@ -14,6 +52,10 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: system-ui, sans-serif;
+}
+
+input, select, textarea {
+  color: var(--text);
 }
 
 * {

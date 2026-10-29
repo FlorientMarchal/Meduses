@@ -3,3 +3,6 @@ __pycache__/
 node_modules/
 data/*.csv
 .vscode
+.DS_Store
+frontend/dist/
+flowmap/pelagia_trajectories.csv

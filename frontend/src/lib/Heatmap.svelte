@@ -1,18 +1,15 @@
 <script>
   import * as d3 from 'd3'
+  import { NO_DATA, selectionColor, countColorScale, countGradient, setDark } from './colors.js'
 
   const API = 'http://127.0.0.1:8000/api'
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
   const CELL_W = 12
-  const CELL_H = 3
-  const LEFT = 22
-  const MONTHS_H = 12 * CELL_H
-  const PALETTE = d3.schemeTableau10
-  const YEAR_ROW = MONTHS_H + 3
+  const LEFT = 0
 
-  let { selections, multiple, onselect, view = null, species = '', yearFirst, yearLast } = $props()
+  let { selections, multiple, onselect, view = null, species = '', yearFirst, yearLast, dark = false, marks = [] } = $props()
 
   let years = $derived(d3.range(yearFirst, yearLast + 1))
   let counts = $state({})
@@ -21,8 +18,13 @@
   let hoverYear = $state(null)
   let hoverMonth = $state(null)
 
-  let monthColor
-  let yearColor
+  let monthMax = $state(0)
+  let yearMax = $state(0)
+  // Les échelles dépendent du thème (clair / sombre) : elles sont recalculées quand il change
+  // `theme` bascule les couleurs du module AVANT que le dessin ne les lise
+  let theme = $derived.by(() => { setDark(dark); return dark })
+  let monthColor = $derived.by(() => { theme; return countColorScale(monthMax) })
+  let yearColor = $derived.by(() => { theme; return countColorScale(yearMax) })
 
   let request = 0
 
@@ -45,11 +47,8 @@
       yc[d.year] = (yc[d.year] || 0) + d.count
     }
 
-    monthColor = d3.scaleSequentialSqrt(d3.interpolateYlGnBu)
-      .domain([0, d3.max(data, d => d.count) || 1])
-
-    yearColor = d3.scaleSequentialSqrt(d3.interpolateYlGnBu)
-      .domain([0, d3.max(Object.values(yc)) || 1])
+    monthMax = d3.max(data, d => d.count) || 1
+    yearMax = d3.max(Object.values(yc)) || 1
 
     counts = c
     yearCounts = yc
@@ -62,12 +61,12 @@
 
   function cellColor(year, m) {
     const n = counts[`${year}-${m}`]
-    return n ? monthColor(n) : '#eeeeee'
+    return n ? monthColor(n) : (theme, NO_DATA)
   }
 
   function yearCellColor(year) {
     const n = yearCounts[year]
-    return n ? yearColor(n) : '#eeeeee'
+    return n ? yearColor(n) : (theme, NO_DATA)
   }
 
   let anchorYear = $state(null)
@@ -98,11 +97,51 @@
     return [dragRect]
   })
 
+  // Comparaison : les périodes des deux côtés sont marquées par des cadres colorés (`marks`) et remplacent le cadre
+  // noir habituel ; les cases hors de ces périodes restent estompées
+  let lit = $derived(marks.length > 0 ? [] : frames)
+
   function isSelected(year, m) {
-    return frames.some(r => year >= r.y1 && year <= r.y2 && m >= r.m1 && m <= r.m2)
+    return lit.some(r => year >= r.y1 && year <= r.y2 && m >= r.m1 && m <= r.m2)
   }
 
   let svgEl = $state()
+
+  // Le dessin est mis à l'échelle de la largeur disponible : pour que les textes (mois, années) aient la même taille
+  // que les textes du panneau de gauche (16 px), on convertit cette taille en unités du dessin
+  const TEXT_PX = 16
+  let unitPx = $state(3.5)
+
+  // Hauteur d'une ligne de mois : au moins MIN_ROW_PX pixels, même quand la heatmap est étroite
+  // (sinon elle s'écrase, car son dessin garde les mêmes proportions que sa largeur)
+  // Sur grand écran (projecteur…), on passe à 20 px : assez pour afficher les 12 mois sans qu'ils se touchent
+  const MIN_ROW_PX = 14
+  const BIG_ROW_PX = 20
+  let rowPx = $derived.by(() => {
+    const widthPx = unitPx * (years.length * CELL_W) // largeur de la heatmap
+    const big = Math.min(1, Math.max(0, (widthPx - 1100) / 300)) // 0 en dessous de 1100 px, 1 à partir de 1400 px
+    return MIN_ROW_PX + (BIG_ROW_PX - MIN_ROW_PX) * big
+  })
+  let cellH = $derived(Math.max(3, rowPx / unitPx))
+  let monthsH = $derived(12 * cellH)
+  let yearRow = $derived(monthsH + 3)
+
+  // Étiquettes : on n'affiche que celles qui tiennent (un mois / une année sur N selon la largeur disponible)
+  // jamais moins d'un mois sur deux
+  let monthStep = $derived(Math.min(2, Math.max(1, Math.ceil(TEXT_PX * 1.2 / (cellH * unitPx)))))
+  let yearStep = $derived(Math.max(1, Math.ceil(TEXT_PX * 3.1 / (CELL_W * unitPx))))
+
+  $effect(() => {
+    if (!svgEl) return
+    const update = () => {
+      const w = svgEl.getBoundingClientRect().width
+      if (w > 0) unitPx = w / svgEl.viewBox.baseVal.width
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(svgEl)
+    return () => observer.disconnect()
+  })
   let tip = $state(null)
 
   function getTipText(year, m) {
@@ -129,9 +168,9 @@
     if (i < 0 || i >= years.length) return null
 
     let m = null
-    if (p.y >= 0 && p.y < MONTHS_H) m = Math.floor(p.y / CELL_H) + 1
-    else if (p.y >= YEAR_ROW - 1.5 && p.y < YEAR_ROW + CELL_H) m = 0
-    else if (clamp && p.y >= MONTHS_H) m = 0
+    if (p.y >= 0 && p.y < monthsH) m = Math.floor(p.y / cellH) + 1
+    else if (p.y >= yearRow - 1.5 && p.y < yearRow + cellH) m = 0
+    else if (clamp && p.y >= monthsH) m = 0
     else if (clamp) m = 1
     if (m === null) return null
     return { year: years[i], month: m }
@@ -208,59 +247,74 @@
 
 {#if loaded}
 <div class="wrap">
-  <svg bind:this={svgEl} onmouseenter={measureBox} onmousedown={onMouseDown} onmousemove={onMouseMove} onmouseleave={onMouseLeave} role="presentation" viewBox={`0 0 ${LEFT + years.length * CELL_W} ${YEAR_ROW + CELL_H + 10}`}>
+  <svg bind:this={svgEl} style="font-size: {TEXT_PX / unitPx}px" onmouseenter={measureBox} onmousedown={onMouseDown} onmousemove={onMouseMove} onmouseleave={onMouseLeave} role="presentation" viewBox={`0 0 ${LEFT + years.length * CELL_W} ${yearRow + cellH + 10}`}>
     {#each MONTHS as name, i}
-      {#if i % 2 === 1}
-        <text x={LEFT - 3} y={i * CELL_H + CELL_H - 1} text-anchor="end">{name}</text>
+      {#if i % monthStep === monthStep - 1}
+        <text x={LEFT - 3} y={i * cellH + cellH - 1} text-anchor="end">{name}</text>
       {/if}
     {/each}
-    <text x={LEFT - 3} y={YEAR_ROW + CELL_H - 1} text-anchor="end">Year</text>
+    <text x={LEFT - 3} y={yearRow + cellH - 1} text-anchor="end">Year</text>
 
     {#each years as year, i}
       {#each MONTHS as name, m}
         <rect
           x={LEFT + i * CELL_W}
-          y={m * CELL_H}
+          y={m * cellH}
           width={CELL_W - 0.5}
-          height={CELL_H - 0.5}
+          height={cellH - 0.5}
           fill={cellColor(year, m + 1)}
-          fill-opacity={frames.length === 0 || isSelected(year, m + 1) ? 1 : 0.25}
+          fill-opacity={lit.length === 0 || isSelected(year, m + 1) ? 1 : 0.25}
         />
       {/each}
 
       <rect
         x={LEFT + i * CELL_W}
-        y={YEAR_ROW}
+        y={yearRow}
         width={CELL_W - 0.5}
-        height={CELL_H - 0.5}
+        height={cellH - 0.5}
         fill={yearCellColor(year)}
-        fill-opacity={frames.length === 0 || frames.some(r => year >= r.y1 && year <= r.y2) ? 1 : 0.25}
+        fill-opacity={lit.length === 0 || lit.some(r => year >= r.y1 && year <= r.y2) ? 1 : 0.25}
       />
 
-      {#if year % 2 === 0 || year === hoverYear}
-        <text x={LEFT + i * CELL_W} y={YEAR_ROW + CELL_H + 8}
+      {#if year % yearStep === 0 || year === hoverYear}
+        <text x={LEFT + i * CELL_W + (CELL_W - 0.5) / 2} y={yearRow + cellH + 8} text-anchor="middle"
           class:hover={year === hoverYear}>{year}</text>
       {/if}
     {/each}
 
-    {#each frames as r, i}
-      <rect class="frame" style={multiple ? `stroke: ${PALETTE[i % PALETTE.length]}` : ''}
+    {#each marks.length > 0 ? [] : frames as r, i}
+      <rect class="frame" style={multiple ? `stroke: ${selectionColor(i)}` : ''}
         x={LEFT + (r.y1 - years[0]) * CELL_W}
-        y={(r.m1 - 1) * CELL_H}
+        y={(r.m1 - 1) * cellH}
         width={(r.y2 - r.y1 + 1) * CELL_W - 0.5}
-        height={(r.m2 - r.m1 + 1) * CELL_H - 0.5} />
+        height={(r.m2 - r.m1 + 1) * cellH - 0.5} />
+    {/each}
+
+    <!-- Comparaison : un cadre coloré par côté, avec sa lettre -->
+    {#each marks as r}
+      <rect class="mark" style="stroke: {r.color}" rx="0.8"
+        x={LEFT + (r.y1 - years[0]) * CELL_W - 0.3}
+        y={(r.m1 - 1) * cellH - 0.3}
+        width={(r.y2 - r.y1 + 1) * CELL_W + 0.1}
+        height={(r.m2 - r.m1 + 1) * cellH + 0.1} />
     {/each}
 
     {#if hoverYear !== null}
       <rect class="band" x={LEFT + (hoverYear - years[0]) * CELL_W} y={0}
-        width={CELL_W} height={YEAR_ROW + CELL_H} />
-      <rect class="band" x={LEFT} y={hoverMonth === 0 ? YEAR_ROW : (hoverMonth - 1) * CELL_H}
-        width={years.length * CELL_W} height={CELL_H} />
+        width={CELL_W} height={yearRow + cellH} />
+      <rect class="band" x={LEFT} y={hoverMonth === 0 ? yearRow : (hoverMonth - 1) * cellH}
+        width={years.length * CELL_W} height={cellH} />
     {/if}
   </svg>
   {#if tip}
     <div class="tip" style="left: {tip.x + 12}px; top: {tip.y - 30}px">{tip.text}</div>
   {/if}
+  <div class="legend">
+    <span class="swatch"><i class="empty"></i>No data</span>
+    <span>0</span>
+    <div class="bar" style="background: {(theme, countGradient())}"></div>
+    <span>{monthMax} obs. / month · {yearMax} obs. / year</span>
+  </div>
 </div>
 {:else}
   <p>Loading…</p>
@@ -281,12 +335,37 @@
     white-space: nowrap;
     z-index: 2;
   }
+  .legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-top: 4px;
+    font-size: 16px;
+    color: var(--text);
+  }
+  .swatch {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 8px;
+  }
+  .swatch i {
+    width: 12px;
+    height: 12px;
+    background: var(--nodata);
+    border: 1px solid var(--border);
+  }
+  .bar {
+    width: 140px;
+    height: 10px;
+  }
   svg {
     display: block;
+    overflow: visible;
     width: 100%;
     height: auto;
-    font-size: 4px;
-    fill: #555;
+    fill: var(--text);
     -webkit-user-select: none;
     user-select: none;
   }
@@ -294,21 +373,26 @@
     cursor: pointer;
   }
   rect.band {
-    fill: #000;
+    fill: var(--text);
     fill-opacity: 0.08;
     pointer-events: none;
   }
   text.hover {
     font-weight: bold;
-    fill: #000;
+    fill: var(--text);
   }
   rect:hover {
-    stroke: #000;
+    stroke: var(--text);
     stroke-width: 0.8;
+  }
+  rect.mark {
+    fill: none;
+    stroke-width: 1.1;
+    pointer-events: none;
   }
   rect.frame {
     fill: none;
-    stroke: #000;
+    stroke: var(--text);
     stroke-width: 0.8;
     pointer-events: none;
   }

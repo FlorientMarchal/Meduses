@@ -1,9 +1,11 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import mysql.connector
 import h3
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
+from pathlib import Path
+import json
 
 app = FastAPI()
 
@@ -21,6 +23,17 @@ db_config = {
     'password': 'root',
     'database': 'meduses'
 }
+
+# Deux versions des graphes de flowmap (la v1 sert par défaut ; la v2 est disponible dans les vues comparatives)
+FLOWMAP_ROOT = Path(__file__).resolve().parent.parent / "flowmap"
+FLOWMAP_DIRS = {"v1": FLOWMAP_ROOT / "pelagia_graphs", "v2": FLOWMAP_ROOT / "pelagia_graphs_v2"}
+DEFAULT_VERSION = "v1"
+
+
+def flowmap_dir(version):
+    if version not in FLOWMAP_DIRS:
+        raise HTTPException(status_code=400, detail="version de graphes inconnue")
+    return FLOWMAP_DIRS[version]
 
 data = None
 
@@ -309,6 +322,123 @@ def get_neighbors(lat, lon, ref_date, radius, time_window, species=""):
             "dist": round(dist, 1)
         })
     return res
+
+
+@lru_cache(maxsize=4)
+def flowmap_records(version=DEFAULT_VERSION):
+    """Liste des observations qui ont un graphe de flowmap dans cette version (lu dans index.json)."""
+    folder = flowmap_dir(version)
+    index = json.loads((folder / "index.json").read_text())
+    records = [g["group"]["observation_id"] for g in index["graphs"]]
+    # L'index peut citer des graphes dont le fichier manque : on ne garde que ceux qu'on peut réellement lire
+    return [r for r in records if (folder / f"pelagia_{r}.json").exists()]
+
+
+@lru_cache(maxsize=4)
+def flowmap_observations(version=DEFAULT_VERSION):
+    """Observations qui ont un flowmap, avec leur station, leur date et leur espèce."""
+    records = flowmap_records(version)
+    return query(
+        "SELECT record_id, station_id, fieldwork_year, fieldwork_month, fieldwork_day, worms_id "
+        "FROM Observation WHERE record_id IN (%s)" % ",".join(["%s"] * len(records)),
+        records
+    )
+
+
+@app.get("/api/flowmaps")
+def flowmaps(ranges: str = "", species: str = "", version: str = DEFAULT_VERSION):
+    """Une entrée par flowmap qui respecte les filtres : observation, date, espèce et numéro de station."""
+    d = load_data()
+    f = make_filters(ranges=ranges, species=species)
+    result = []
+    for record_id, station_id, year, month, day, worms_id in flowmap_observations(version):
+        if station_id not in d["numbers"]:
+            continue
+        o = {"year": year, "month": month, "date": None, "species": str(worms_id)}
+        if not matches_filters(o, f):
+            continue
+        lat, lon = d["coords"][station_id]
+        result.append({
+            "record": record_id,
+            "id": d["numbers"][station_id],
+            "station": station_id,
+            "lat": lat,
+            "lon": lon,
+            "date": f"{year}-{month:02d}-{day:02d}" if year and month and day else None,
+            "species": d["species_names"].get(str(worms_id), str(worms_id))
+        })
+    return result
+
+
+@app.get("/api/flowmap/{record}")
+def flowmap(record: str, version: str = DEFAULT_VERSION):
+    """Renvoie le graphe d'un flowmap (fichier JSON en lecture seule)."""
+    if record not in flowmap_records(version):
+        raise HTTPException(status_code=404, detail="flowmap inconnu")
+    return json.loads((flowmap_dir(version) / f"pelagia_{record}.json").read_text())
+
+
+@lru_cache(maxsize=256)
+def flowmap_graph(record, version=DEFAULT_VERSION):
+    return json.loads((flowmap_dir(version) / f"pelagia_{record}.json").read_text())
+
+
+def flowmap_origin(record):
+    """Date et station de l'observation à l'origine d'un flowmap."""
+    rows = query(
+        "SELECT fieldwork_year, fieldwork_month, fieldwork_day, station_id, worms_id FROM Observation WHERE record_id = %s",
+        (record,)
+    )
+    year, month, day, station_id, worms_id = rows[0]
+    return date(year, month, day), station_id, str(worms_id)
+
+
+@lru_cache(maxsize=1024)
+def compute_flowmap_candidates(record, radius, window, species, version=DEFAULT_VERSION):
+    """Stations qui pourraient correspondre à la même population que l'observation d'origine.
+
+    Les trajectoires remontent le temps : un nœud à `time` jours correspond à la date
+    (date de l'observation - time jours). Une station est candidate si elle a une observation à moins
+    de `radius` km d'un nœud, à moins de `window` jours de cette date. On garde le poids du flux
+    (part des trajectoires) du meilleur nœud.
+    """
+    origin_date, origin_station, origin_species = flowmap_origin(record)
+    d = load_data()
+    best = {}
+    for node in flowmap_graph(record, version)["nodes"]:
+        if node["time"] <= 0:
+            continue
+        target = origin_date - timedelta(days=round(node["time"]))
+        f = make_filters(species=species, ref_date=target, window=window)
+        for station_id in stations_in_view(center_lat=node["lat"], center_lon=node["lon"], radius=radius):
+            if station_id == origin_station:
+                continue
+            obs_list = get_obs(station_id, f)
+            # Toujours la même espèce que l'observation d'origine
+            obs_list = [o for o in obs_list if o["species"] == origin_species]
+            if len(obs_list) == 0:
+                continue
+            found = best.get(station_id)
+            if found is None or node["weight"] > found["weight"]:
+                best[station_id] = {
+                    "id": d["numbers"][station_id],
+                    "lat": d["coords"][station_id][0],
+                    "lon": d["coords"][station_id][1],
+                    "weight": node["weight"],
+                    "time": node["time"],
+                    "count": sum(o["n"] for o in obs_list),
+                    "gap": min(abs((o["date"] - target).days) for o in obs_list),
+                    # dates des observations qui ont servi à la correspondance (pour les repérer dans les listes)
+                    "dates": sorted({o["date"].isoformat() for o in obs_list}),
+                }
+    return list(best.values())
+
+
+@app.get("/api/flowmap/{record}/candidates")
+def flowmap_candidates(record: str, radius: float = 20, window: int = 7, species: str = "", version: str = DEFAULT_VERSION):
+    if record not in flowmap_records(version):
+        raise HTTPException(status_code=404, detail="flowmap inconnu")
+    return compute_flowmap_candidates(record, radius, window, species, version)
 
 
 @app.get("/api/years")
