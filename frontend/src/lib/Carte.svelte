@@ -22,9 +22,9 @@
   const RADIUS_MAX = 9
   const STROKE = 0.5
 
-  let { showHex = false, showFlowmaps = false, showArrivals = false, compare = false, compareMode = 'overlay', overlayColors = 'scale', sideTint = '', overlayTop = false, clipLeft = null, highlightMode = false, legendRows = null, legendHidden = false, graphVersion = 'v1', lassoMode = $bindable(false), source = null, legendSide = '', syncTransform = null, onzoomed = null, readonly = false, title = '', leftChoice = -1, rightChoice = -1, sideLabels = ['', ''], showFlowNeighbors = false, dark = false, showCrossings = false, showCrossHeat = false, crossMin = 2, monoFlows = false, flowRadius = 20, flowWindow = 7, showTips = false, colorBy = null, colorValues = [], selectionLabels = [], ranges = '',
+  let { showHex = false, showFlowmaps = false, showArrivals = false, compare = false, compareMode = 'overlay', overlayColors = 'scale', sideTint = '', overlayTop = false, clipLeft = null, highlightMode = false, legendRows = null, legendHidden = false, graphVersion = 'v2', lassoMode = $bindable(false), crossPick = $bindable(false), crossZone = $bindable(null), source = null, legendSide = '', syncTransform = null, onzoomed = null, readonly = false, title = '', leftChoice = -1, rightChoice = -1, sideLabels = ['', ''], showFlowNeighbors = false, dark = false, showCrossings = false, showCrossHeat = false, crossMin = 2, monoFlows = false, flowRadius = 20, flowWindow = 7, showTips = false, colorBy = null, colorValues = [], selectionLabels = [], ranges = '',
       view = $bindable(null), species = '', neighborMode = false, radius = 50, windowDays = 30, refDate = null,
-      focus = $bindable(null), flowList = $bindable([]), candidateCount = $bindable(0), flowTotal = $bindable(0), flowAll = $bindable(false), flowBusy = $bindable(false), flowAllCount = $bindable(0), choiceList = $bindable([]), activeChoice = $bindable(-1), zoomed = $bindable(false), loading = $bindable(false), editing = $bindable(false), choiceModified = $bindable(false), flowAllKind = $bindable('month'), flowNotice = $bindable('') } = $props()
+      focus = $bindable(null), flowList = $bindable([]), candidateCount = $bindable(0), flowTotal = $bindable(0), flowAll = $bindable(false), flowBusy = $bindable(false), flowProgress = $bindable(0), flowAllCount = $bindable(0), choiceList = $bindable([]), activeChoice = $bindable(-1), zoomed = $bindable(false), loading = $bindable(false), editing = $bindable(false), choiceModified = $bindable(false), flowAllKind = $bindable('month'), flowNotice = $bindable('') } = $props()
 
   // Actions appelées depuis le panneau de gauche (App.svelte)
   export function exitFlowmap() { clearFlowmap() }
@@ -521,6 +521,12 @@
 
   function blankDisplay() {
     switching = true
+    flowRequest++ // un calcul en cours ne doit plus rien dessiner
+    crossZone = null
+    sideRequest++
+    flowChain = [] // la chaîne précédente ne doit pas être redessinée pendant le chargement
+    chainStations = new Set()
+    lastRenderSig = ''
     arrivalKey = ''
     flowLayer.selectAll('path').remove()
     crossLayer.selectAll('path').remove()
@@ -630,6 +636,10 @@
 
   function resetChain() {
     chainToken++
+    flowRequest++
+    sideRequest++
+    lastRenderSig = ''
+    crossZone = null
     focusRecord = null
     focusInfo = null
     switching = false
@@ -687,6 +697,7 @@
   function onEscape(e) {
     if (e.key !== 'Escape' || readonly) return
     if (lassoMode) { lassoMode = false; return } // Échap annule le lasso armé
+    if (crossPick) { crossPick = false; return } // ... et le choix d'une zone de croisements
     if (flowMenu) closeFlowMenu()
     else if (flowChain.length > 0) clearFlowmap()
   }
@@ -759,6 +770,21 @@
   const MAX_CACHED_FLOWMAPS = 1500
   const flowCache = new Map()
   let flowCacheView = ''
+  // Empreinte du dernier dessin complet des flux (échelle, taille, flowmaps) : un simple déplacement ne les redessine pas
+  let lastRenderSig = ''
+  let chainKeyNow = ''
+  const chainKey = () => `${graphVersion}|${flowChain.map(e => e.record).join(',')}`
+  // Le placement d'un flowmap ne dépend que de l'échelle (zoom, taille de la carte), pas de la position : après un simple
+  // déplacement, on garde les flux déjà calculés et on les décale (aucun recalcul)
+  function cachedFlows(key, current) {
+    const hit = flowCache.get(key)
+    if (!hit) return null
+    flowCache.delete(key) // le plus récemment utilisé passe en dernier
+    const dx = current.x - hit.x
+    const dy = current.y - hit.y
+    if (dx === 0 && dy === 0) return hit.flows
+    return hit.flows.map(f => ({ ...f, points: f.points.map(p => ({ ...p, point: [p.point[0] + dx, p.point[1] + dy] })) }))
+  }
   // Le départ du modèle est arrondi à sa grille : on le ramène sur la station, puis ce décalage
   // diminue avec le temps (plein au jour 0, nul au bout de FLOW_FADE_DAYS jours).
   const FLOW_FADE_DAYS = 10
@@ -837,7 +863,7 @@
         const [x0, y0] = at(a)
         const [x1, y1] = at(b)
         const cos = Math.cos(((y0 + y1) / 2) * Math.PI / 180)
-        segs.push({ idx, rec: entry.record, key: edgeKey(idx, e.source, e.target), x0, y0, x1, y1, cos, km: Math.hypot((x1 - x0) * cos, y1 - y0) * 111.2, w: e.weight ?? 1, hits: [] })
+        segs.push({ idx, rec: entry.record, key: edgeKey(idx, e.source, e.target), x0, y0, x1, y1, cos, km: Math.hypot((x1 - x0) * cos, y1 - y0) * 111.2, w: e.weight ?? 1, t0: a.time, t1: b.time, hits: [] })
       }
     })
 
@@ -879,7 +905,8 @@
           if (`${Math.floor(px / CROSS_BUCKET)},${Math.floor(py / CROSS_BUCKET)}` !== c) continue
           // Poids du croisement : produit des poids des deux arêtes (part des trajectoires de chacune), pour que deux
           // branches principales comptent beaucoup plus que deux branches rares
-          points.push({ lon: px, lat: py, w: A.w * B.w })
+          // ia / ib : flowmaps qui se croisent ; ta / tb : jours avant leur observation au moment du croisement
+          points.push({ lon: px, lat: py, w: A.w * B.w, ia: A.idx, ib: B.idx, ta: A.t0 + (A.t1 - A.t0) * t, tb: B.t0 + (B.t1 - B.t0) * u })
           A.hits.push({ t, other: B.idx })
           B.hits.push({ t: u, other: A.idx })
         }
@@ -1167,12 +1194,28 @@
 
   async function drawFlowmap() {
     pending++
-    try { await drawFlowmapNow() } finally { pending-- }
+    try {
+      await drawFlowmapNow()
+    } catch (e) {
+      console.error(e)
+      flowBusy = false
+      flowNotice = 'The flowmaps could not be computed'
+    } finally { pending-- }
   }
 
   async function drawFlowmapNow() {
     const myRequest = ++flowRequest
+    chainKeyNow = chainKey()
+    if (crossZone && crossZone.chainKey !== chainKeyNow) crossZone = null
     drawArrivals()
+    // Même échelle, même taille, mêmes flowmaps qu'au dernier dessin complet : les flux n'ont pas changé, ils ont
+    // seulement été déplacés (moveFlowmap les suit), inutile de tout réécrire
+    const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${graphVersion}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
+    if (sig !== '' && sig === lastRenderSig && !flowLayer.selectAll('path').empty()) {
+      flowBusy = false
+      return
+    }
+    lastRenderSig = ''
     if (flowChain.length === 0) {
       flowLayer.selectAll('path').remove()
       crossLayer.selectAll('path').remove()
@@ -1194,16 +1237,14 @@
     // Les flux de chaque flowmap ne dépendent que de la vue (zoom et position) : tant qu'elle ne change pas, on garde
     // le résultat de chaque flowmap et on ne calcule que ceux qu'on n'a pas déjà (alterner entre des choix qui se
     // recoupent, ou ajouter / retirer un flowmap, ne recalcule presque rien)
-    const viewKey = `${current.k}|${current.x}|${current.y}|${width}|${height}`
+    const viewKey = `${current.k}|${width}|${height}`
     if (viewKey !== flowCacheView) {
       flowCache.clear()
       flowCacheView = viewKey
     }
     const computeOne = async (entry, index) => {
-      let flows = flowCache.get(`${graphVersion}|${entry.record}`)
-      if (flows) {
-        flowCache.delete(`${graphVersion}|${entry.record}`) // le plus récemment utilisé passe en dernier
-      } else {
+      let flows = cachedFlows(`${graphVersion}|${entry.record}`, current)
+      if (!flows) {
         const nodes = toNodeDict(entry.graph)
         alignStart(nodes, entry.anchor)
         for (const node of Object.values(nodes)) {
@@ -1216,7 +1257,7 @@
         // Si la vue a changé pendant le calcul, ce résultat ne correspond plus à elle : on ne le garde pas
         if (flowCacheView !== viewKey) return flows.map(f => ({ ...f, t: entry.offset + f.time, e: index }))
       }
-      flowCache.set(`${graphVersion}|${entry.record}`, flows)
+      flowCache.set(`${graphVersion}|${entry.record}`, { flows, x: current.x, y: current.y })
       if (flowCache.size > MAX_CACHED_FLOWMAPS) flowCache.delete(flowCache.keys().next().value)
       // Temps depuis la première observation (décalage du flowmap + son propre temps) : propre au choix affiché,
       // donc posé sur des copies, jamais sur les flux mémorisés
@@ -1227,19 +1268,29 @@
     // Par petits paquets : si on zoome encore entre-temps, ce calcul devenu inutile s'arrête au paquet suivant
     // (le pool de la bibliothèque ne sait pas annuler les tâches déjà envoyées)
     flowBusy = chain.length > 10
+    flowProgress = 0
+    // Affichage au fur et à mesure : après chaque paquet, on redessine ce qui est prêt, mais pas plus souvent que
+    // toutes les ~0,4 s (et jamais plus de la moitié du temps passé à dessiner : le dessin grossit avec le nombre de flux)
+    let lastRenderEnd = performance.now()
+    let renderCost = 0
     const all = []
     for (let i = 0; i < chain.length; i += FLOW_BATCH) {
       if (myRequest !== flowRequest) return
       all.push(...await Promise.all(chain.slice(i, i + FLOW_BATCH).map((entry, k) => computeOne(entry, i + k))))
-      if (progressive && myRequest === flowRequest && i + FLOW_BATCH < chain.length && (i / FLOW_BATCH) % 2 === 1) {
+      flowProgress = Math.min(i + FLOW_BATCH, chain.length)
+      if (progressive && myRequest === flowRequest && i + FLOW_BATCH < chain.length && performance.now() - lastRenderEnd > Math.max(400, 2 * renderCost)) {
         flowTransform = current
+        const t = performance.now()
         renderFlows(finished.flat(), maxTime, false)
+        lastRenderEnd = performance.now()
+        renderCost = lastRenderEnd - t
       }
     }
     if (myRequest !== flowRequest) return
     flowBusy = false
     flowTransform = current
     renderFlows(all.flat(), maxTime)
+    lastRenderSig = sig
   }
 
   // ---- Comparaison : flowmaps de chaque côté de la barre ----
@@ -1307,16 +1358,14 @@
     const { toNodeDict, computeFlowMap, adjustControlPointDistance } =
       await import('../../../flowmap/flowpat-layout/index.js')
     const current = transform
-    const viewKey = `${current.k}|${current.x}|${current.y}|${width}|${height}`
+    const viewKey = `${current.k}|${width}|${height}`
     if (viewKey !== flowCacheView) {
       flowCache.clear()
       flowCacheView = viewKey
     }
     const entryFlows = async (entry, index) => {
-      let flows = flowCache.get(`${graphVersion}|${entry.record}`)
-      if (flows) {
-        flowCache.delete(`${graphVersion}|${entry.record}`)
-      } else {
+      let flows = cachedFlows(`${graphVersion}|${entry.record}`, current)
+      if (!flows) {
         const nodes = toNodeDict(entry.graph)
         alignStart(nodes, entry.anchor)
         for (const node of Object.values(nodes)) {
@@ -1328,7 +1377,7 @@
         adjustControlPointDistance(flows, 1)
         if (flowCacheView !== viewKey) return flows.map(f => ({ ...f, t: entry.offset + f.time, e: index }))
       }
-      flowCache.set(`${graphVersion}|${entry.record}`, flows)
+      flowCache.set(`${graphVersion}|${entry.record}`, { flows, x: current.x, y: current.y })
       if (flowCache.size > MAX_CACHED_FLOWMAPS) flowCache.delete(flowCache.keys().next().value)
       return flows.map(f => ({ ...f, t: entry.offset + f.time, e: index }))
     }
@@ -1464,6 +1513,8 @@
     event.stopImmediatePropagation()
     lassoPoints = [d3.pointer(event, svgEl)]
     flowMenu = null
+    hoveredStation = null
+    drawPoints() // le menu fermé ne doit plus laisser ses stations repérées
     window.addEventListener('mousemove', lassoMove)
     window.addEventListener('mouseup', lassoEnd)
   }
@@ -1500,9 +1551,124 @@
     else showAllFlowmaps(items, 'lasso')
   }
 
+  // ---- Zone de croisements : point ou zone où les flowmaps se croisent le plus (coordonnées + dates) ----
+  const CROSS_ZONE_PX = 24 // rayon de la zone, en pixels écran au moment de la sélection
+  const CROSS_CELL_PX = 6
+  const DAY = 86400000
+
+  const toScreen = p => {
+    const [px, py] = projection([p.lon, p.lat])
+    return [transform.x + px * transform.k, transform.y + py * transform.k]
+  }
+
+  // Centre (en pixels écran) de la zone la plus dense en croisements, pondérés ; `near` limite la recherche autour d'un clic
+  function crossPeak(points, near) {
+    const key = (cx, cy) => (cx + 200000) * 400000 + (cy + 200000)
+    const cells = new Map()
+    for (const p of points) {
+      const [x, y] = toScreen(p)
+      if (near && Math.hypot(x - near.x, y - near.y) > near.r + CROSS_CELL_PX * 2) continue
+      const k = key(Math.floor(x / CROSS_CELL_PX), Math.floor(y / CROSS_CELL_PX))
+      cells.set(k, (cells.get(k) ?? 0) + p.w)
+    }
+    let best = null
+    let bestSum = 0
+    for (const k of cells.keys()) {
+      const cx = Math.floor(k / 400000) - 200000
+      const cy = (k % 400000) - 200000
+      const x = (cx + 0.5) * CROSS_CELL_PX
+      const y = (cy + 0.5) * CROSS_CELL_PX
+      if (near && Math.hypot(x - near.x, y - near.y) > near.r) continue
+      let sum = 0
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) sum += cells.get(key(cx + dx, cy + dy)) ?? 0
+      if (sum > bestSum) { bestSum = sum; best = { x, y } }
+    }
+    return best
+  }
+
+  const shiftDate = (date, days) => {
+    const t = Date.parse(date)
+    return Number.isNaN(t) ? null : t - Math.round(days) * DAY
+  }
+  const isoDay = ms => new Date(ms).toISOString().slice(0, 10)
+
+  // Sélectionne la zone autour de (sx, sy) : `snap` aimante le clic sur le plus fort croisement proche, sinon on prend
+  // le maximum de toute la carte. Résultat dans `crossZone` : centre, rayon, nombre de croisements, dates, flowmaps.
+  function selectCrossZone(sx, sy, snap) {
+    const chain = flowChain
+    const points = crossingEdges(chain).points
+    const peak = crossPeak(points, snap ? { x: sx, y: sy, r: CROSS_ZONE_PX * 1.5 } : null)
+    if (!peak) {
+      crossZone = null
+      flowNotice = snap ? 'No crossing near this point' : 'No crossing to select'
+      return
+    }
+    flowNotice = ''
+    // Rayon de la zone en km (la zone est géographique : elle reste la même quand on zoome)
+    const [lon0, lat0] = projection.invert(transform.invert([peak.x, peak.y]))
+    const [lon1, lat1] = projection.invert(transform.invert([peak.x + CROSS_ZONE_PX, peak.y]))
+    const kmBetween = (aLon, aLat, bLon, bLat) => Math.hypot((bLon - aLon) * Math.cos(((aLat + bLat) / 2) * Math.PI / 180), bLat - aLat) * 111.2
+    const radiusKm = kmBetween(lon0, lat0, lon1, lat1)
+    const inside = (lon, lat) => points.filter(p => kmBetween(lon, lat, p.lon, p.lat) <= radiusKm)
+    let members = inside(lon0, lat0)
+    // Centre : moyenne des croisements de la zone, pondérée
+    let sw = 0, sLon = 0, sLat = 0
+    for (const p of members) { sw += p.w; sLon += p.w * p.lon; sLat += p.w * p.lat }
+    const lon = sw > 0 ? sLon / sw : lon0
+    const lat = sw > 0 ? sLat / sw : lat0
+    members = inside(lon, lat)
+
+    // Par flowmap : date moyenne à laquelle son flux passe là (date de l'observation moins les jours de trajet)
+    const per = new Map()
+    let weight = 0, dMin = Infinity, dMax = -Infinity, dSum = 0, dW = 0
+    const add = (idx, days, w) => {
+      const e = chain[idx]
+      const ms = e ? shiftDate(e.date, days) : null
+      let it = per.get(idx)
+      if (!it) { it = { n: 0, days: 0, ms: 0, w: 0, dated: 0 }; per.set(idx, it) }
+      it.n++; it.days += days * w; it.w += w
+      if (ms !== null) { it.ms += ms * w; it.dated += w; dMin = Math.min(dMin, ms); dMax = Math.max(dMax, ms); dSum += ms * w; dW += w }
+    }
+    for (const p of members) {
+      weight += p.w
+      add(p.ia, p.ta, p.w)
+      add(p.ib, p.tb, p.w)
+    }
+    const items = [...per.entries()].map(([idx, it]) => ({
+      record: chain[idx].record,
+      species: chain[idx].species,
+      observation_date: chain[idx].date ?? null,
+      crossing_date: it.dated > 0 ? isoDay(it.ms / it.dated) : null,
+      days_before_observation: +(it.days / it.w).toFixed(1),
+      crossings: it.n,
+    })).sort((a, b) => b.crossings - a.crossings)
+    crossZone = {
+      lon: +lon.toFixed(5), lat: +lat.toFixed(5), radius_km: +radiusKm.toFixed(1),
+      crossings: members.length, weight: +weight.toFixed(3), flowmaps: items.length,
+      date_mean: dW > 0 ? isoDay(dSum / dW) : null,
+      date_min: dMin < Infinity ? isoDay(dMin) : null,
+      date_max: dMax > -Infinity ? isoDay(dMax) : null,
+      items, chainKey: chainKey(),
+    }
+    // Zone hors de l'écran : on y amène la carte
+    const [zx, zy] = toScreen({ lon, lat })
+    if (zx < 0 || zy < 0 || zx > width || zy > height) {
+      const [px, py] = projection([lon, lat])
+      svg.transition().duration(500).call(zoom.translateTo, px, py)
+    }
+    drawPoints()
+  }
+
+  export function findCrossMax() { selectCrossZone(0, 0, false) }
+
   function onClick(event) {
     if (lassoJustDone || readonly) return
     const [mx, my] = d3.pointer(event, svgEl)
+    if (crossPick) {
+      crossPick = false
+      selectCrossZone(mx, my, true)
+      return
+    }
     if (neighborMode) {
       if (quadtree === null) return
       const d = findNearestPoint(mx, my)
@@ -1755,12 +1921,10 @@
         drawPoints()
       })
       .on('end', () => {
-        updateCoast()
-        if (flowChain.length > 0) drawFlowmap()
-        else drawArrivals()
-        if (compare) drawSides()
-        loadPoints()
-        loadHexagons()
+        // Carte qui suit l'autre (côte à côte) : l'autre envoie un geste par mouvement de souris, on attend la fin
+        clearTimeout(endTimer)
+        if (applyingSync) endTimer = setTimeout(afterMove, 200)
+        else afterMove()
       })
 
     svg.call(zoom)
@@ -1981,6 +2145,25 @@
         ctx.strokeStyle = POINT_STROKE
       }
 
+      if (crossZone && showCrossHeat && crossZone.chainKey === chainKeyNow) {
+        const [sx, sy] = toScreen(crossZone)
+        const [ex] = toScreen({ lon: crossZone.lon + crossZone.radius_km / (111.2 * Math.cos(crossZone.lat * Math.PI / 180)), lat: crossZone.lat })
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 5 / scale
+        ctx.beginPath()
+        ctx.arc(sx, sy, Math.max(Math.abs(ex - sx), 8), 0, 2 * Math.PI)
+        ctx.stroke()
+        ctx.strokeStyle = '#d6249f'
+        ctx.lineWidth = 2.5 / scale
+        ctx.beginPath()
+        ctx.arc(sx, sy, Math.max(Math.abs(ex - sx), 8), 0, 2 * Math.PI)
+        ctx.stroke()
+        ctx.fillStyle = '#d6249f'
+        ctx.beginPath()
+        ctx.arc(sx, sy, 3, 0, 2 * Math.PI)
+        ctx.fill()
+      }
+
       const refPoint = drawn.find(p => p.isRef)
       if (refPoint) {
         ctx.lineWidth = 2 / scale
@@ -2162,8 +2345,24 @@
     if (ctx && sideTint) untrack(() => { recolorFlows(); loadPoints() })
   })
 
+  // La zone de croisements est dessinée avec les points : quand elle change (effacée depuis le panneau), on redessine
+  $effect(() => {
+    crossZone
+    showCrossHeat
+    if (ctx) untrack(() => drawPoints())
+  })
+
   // Comparaison côte à côte : cette carte suit le zoom et le déplacement de l'autre, et affiche son propre choix
   let applyingSync = false
+  let endTimer
+  function afterMove() {
+    updateCoast()
+    if (flowChain.length > 0) drawFlowmap()
+    else drawArrivals()
+    if (compare) drawSides()
+    loadPoints()
+    loadHexagons()
+  }
   $effect(() => {
     const t = syncTransform
     if (!t || !svg || !zoom) return
@@ -2251,7 +2450,7 @@
 
 <svelte:window onkeydown={onEscape} />
 
-<div class="map-wrapper" class:lasso={lassoMode && showFlowmaps && !neighborMode && !compare && !readonly} class:overlay-top={overlayTop} class:clipped={clipLeft !== null} style={clipLeft !== null ? `--clip: ${clipLeft}%` : ''}>
+<div class="map-wrapper" class:lasso={lassoMode && showFlowmaps && !neighborMode && !compare && !readonly} class:picking={crossPick} class:overlay-top={overlayTop} class:clipped={clipLeft !== null} style={clipLeft !== null ? `--clip: ${clipLeft}%` : ''}>
   <canvas bind:this={bgEl}></canvas>
   <svg bind:this={svgEl}></svg>
   <canvas bind:this={canvasEl}></canvas>
@@ -2619,7 +2818,7 @@
   .legend .swatches {
     grid-column: 2 / -1;
   }
-  .map-wrapper.lasso :global(svg) { cursor: crosshair; }
+  .map-wrapper.lasso :global(svg), .map-wrapper.picking :global(svg) { cursor: crosshair; }
   /* Carte du dessus d'une superposition : pas de fond, seuls ses flux et ses stations se mélangent à la carte du dessous */
   .map-wrapper.overlay-top { background: transparent; }
   /* Carte de droite du curseur : seul son contenu (fond, carte, points, flux) est découpé par la barre ; légendes,

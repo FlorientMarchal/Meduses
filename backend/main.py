@@ -24,16 +24,24 @@ db_config = {
     'database': 'meduses'
 }
 
-# Deux versions des graphes de flowmap (la v1 sert par défaut ; la v2 est disponible dans les vues comparatives)
+# Versions des graphes de flowmap : flowmap/pelagia_graphs_v2, _v3… (le dossier d'origine pelagia_graphs, la v1, n'est plus utilisé).
+# Une version existe dès que son dossier contient un index.json : il suffit de déposer le dossier, sans rien modifier ici.
 FLOWMAP_ROOT = Path(__file__).resolve().parent.parent / "flowmap"
-FLOWMAP_DIRS = {"v1": FLOWMAP_ROOT / "pelagia_graphs", "v2": FLOWMAP_ROOT / "pelagia_graphs_v2"}
-DEFAULT_VERSION = "v1"
+DEFAULT_VERSION = "v2"
+
+
+def flowmap_versions():
+    found = {}
+    for folder in sorted(FLOWMAP_ROOT.glob("pelagia_graphs_v*")):
+        found[folder.name.removeprefix("pelagia_graphs_")] = folder
+    return {v: d for v, d in found.items() if (d / "index.json").exists()}
 
 
 def flowmap_dir(version):
-    if version not in FLOWMAP_DIRS:
+    folders = flowmap_versions()
+    if version not in folders:
         raise HTTPException(status_code=400, detail="version de graphes inconnue")
-    return FLOWMAP_DIRS[version]
+    return folders[version]
 
 data = None
 
@@ -343,6 +351,11 @@ def flowmap_observations(version=DEFAULT_VERSION):
         "FROM Observation WHERE record_id IN (%s)" % ",".join(["%s"] * len(records)),
         records
     )
+
+
+@app.get("/api/flowmap-versions")
+def get_flowmap_versions():
+    return list(flowmap_versions())
 
 
 @app.get("/api/flowmaps")

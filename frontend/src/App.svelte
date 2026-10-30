@@ -1,11 +1,11 @@
 <script>
-  import { onMount, untrack } from 'svelte'
+  import { onMount, untrack, tick } from 'svelte'
   import Carte from './lib/Carte.svelte'
   import Heatmap from './lib/Heatmap.svelte'
   import SideCard from './lib/SideCard.svelte'
   import OverlayCard from './lib/OverlayCard.svelte'
   import CompareBar from './lib/CompareBar.svelte'
-  import { downloadSvg, downloadPng, standalone, compose, withTitle } from './lib/exportMap.js'
+  import { downloadText, downloadSvg, downloadPng, standalone, compose, withTitle } from './lib/exportMap.js'
   import { selectionColor, setDark, sideColor, duoColor, sideGradient } from './lib/colors.js'
   import lirmmLogo from './assets/lirmm-logo.png'
   import marbecLogo from './assets/marbec-logo-transparent.png'
@@ -28,10 +28,14 @@
   let ringName = $derived(dark ? 'lavender' : 'indigo')
   let exporting = $state(false)
   let exportTitle = $state(true)
-  let paneRefs = []
+  let paneRefs = $state([])
+  let exportError = $state('')
+  // Un export pendant un calcul sortirait une carte incomplète
+  let exportBusy = $derived(exporting || (paneMode ? (paneBusy.A || paneBusy.B || paneFetch.A || paneFetch.B) : (flowBusy || mapLoading)))
   async function exportAs(format) {
-    if (!carte || exporting) return
+    if (!carte || exportBusy) return
     exporting = true
+    exportError = ''
     try {
       let svg, width, height
       if (!paneMode) {
@@ -47,7 +51,7 @@
         })
         svg = compose({
           width, height, panes,
-          background: getComputedStyle(document.querySelector('.stage')).backgroundColor,
+          background: [document.querySelector('.stage'), document.body].map(e => getComputedStyle(e).backgroundColor).find(c => !/rgba\(.*, 0\)|transparent/.test(c)) ?? '#fff',
           bar: compareMode === 'slider' ? divider * width : null,
         })
       }
@@ -62,10 +66,32 @@
       }
       if (format === 'svg') downloadSvg(svg, name)
       else await downloadPng(svg, width, height, name, 2)
+    } catch (e) {
+      console.error(e)
+      exportError = e?.message || 'The export failed'
     } finally { exporting = false }
   }
 
   let showFlowmaps = $state(true)
+  // Zone de croisements (sélection spatio-temporelle) : choisie sur la heatmap des croisements
+  let crossPick = $state(false)
+  let crossZone = $state(null)
+  $effect(() => { if (!showCrossHeat) { crossZone = null; crossPick = false } })
+  const zoneText = z => [
+    `Crossing zone: lat ${z.lat}, lon ${z.lon} (radius ${z.radius_km} km)`,
+    `Date: ${z.date_mean ?? 'n/a'} (from ${z.date_min ?? 'n/a'} to ${z.date_max ?? 'n/a'})`,
+    `${z.crossings} crossings between ${z.flowmaps} flowmaps`,
+  ].join('\n')
+  async function copyZone() {
+    try { await navigator.clipboard.writeText(JSON.stringify({ ...crossZone, chainKey: undefined }, null, 2)) } catch { /* presse-papiers indisponible */ }
+  }
+  function zoneCsv() {
+    const z = crossZone
+    const head = ['record', 'species', 'observation_date', 'crossing_date', 'days_before_observation', 'crossings', 'zone_lat', 'zone_lon', 'zone_radius_km', 'zone_date_mean']
+    const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const rows = z.items.map(i => [i.record, i.species, i.observation_date, i.crossing_date, i.days_before_observation, i.crossings, z.lat, z.lon, z.radius_km, z.date_mean].map(cell).join(','))
+    downloadText([head.join(','), ...rows].join('\n'), `meduses-crossing-zone-${z.date_mean ?? 'zone'}.csv`, 'text/csv')
+  }
   // Usage actif (onglets du panneau) : changer d'onglet remplace l'affichage en cours
   let usage = $state('explore')
   function switchUsage(u) {
@@ -101,6 +127,7 @@
   const MAX_ALL = 300
   let flowBusy = $state(false)
   let flowAllCount = $state(0)
+  let flowProgress = $state(0)
   let flowNotice = $state('')
   let flowAllKind = $state('month')
   let mapLoading = $state(false)
@@ -156,7 +183,7 @@
   let highlightMode = $state(false)
   // Slider et côte à côte : une carte par côté, avec sa fiche de réglages (« brouillon ») ; le bouton Show copie le
   // brouillon dans les options « appliquées » de la carte du côté. Superposition : réglages communs, carte unique.
-  const newSide = () => ({ mode: 'flows', version: 'v1', source: 'period', sel: [], species: '', neighbors: false, radius: 20, window: 5, arrivals: false, crossings: false, crossMin: 2, heat: false, mono: false })
+  const newSide = () => ({ mode: 'flows', version: 'v2', source: 'period', sel: [], species: '', neighbors: false, radius: 20, window: 5, arrivals: false, crossings: false, crossMin: 2, heat: false, mono: false })
   let draft = $state({ A: newSide(), B: newSide() })
   let applied = $state({ A: null, B: null })
   let paneMode = $derived(compare)
@@ -236,7 +263,11 @@
     return () => { resizer.disconnect(); changes.disconnect() }
   })
 
+  // Versions des graphes disponibles (un sélecteur apparaît dans les fiches de comparaison s'il y en a plusieurs)
+  let graphVersions = $state(['v2'])
+
   onMount(async () => {
+    try { graphVersions = await (await fetch(`${API}/flowmap-versions`)).json() } catch { /* on reste sur la v2 */ }
     const response = await fetch(`${API}/years`)
     const years = await response.json()
     yearFirst = years.min
@@ -332,37 +363,42 @@
 
   // Applique la fiche d'un côté : la carte de ce côté (et elle seule) recharge sa sélection avec ces réglages
   // La source d'un côté : tous les flowmaps de sa période et de son espèce (≤ MAX_ALL), ou un choix enregistré
+  const showToken = { A: 0, B: 0 }
   async function showSide(side) {
+    const token = ++showToken[side] // un résultat qui arrive après une action plus récente est ignoré
     const d = structuredClone($state.snapshot(draft[side]))
     paneNotice[side] = ''
     let entries
     let label
     if (d.mode === 'points') {
       // Côté « neutre » : seulement les stations de la période et de l'espèce, sans flowmaps
-      applied[side] = { source: null, mode: 'points', label: `${periodText(d.sel)} · ${speciesLabel(d.species)}`, ranges: rangesOf(d.sel), speciesId: d.species, key: draftKey(draft[side]), o: { ...d } }
+      applied[side] = { source: null, mode: 'points', label: `${periodText(d.sel)} · ${speciesLabel(d.species)}`, ranges: rangesOf(d.sel), speciesId: d.species, key: draftKey(d), o: { ...d } }
       return
     }
     if (d.source === 'period') {
       paneFetch[side] = true
       try {
-        const items = await (await fetch(`${API}/flowmaps?ranges=${rangesOf(d.sel)}&species=${d.species}&version=${d.version}`)).json()
+        const response = await fetch(`${API}/flowmaps?ranges=${rangesOf(d.sel)}&species=${d.species}&version=${d.version}`)
+        if (!response.ok) throw new Error('flowmaps request failed')
+        const items = await response.json()
+        if (token !== showToken[side] || !paneMode) return
         if (items.length === 0) { paneNotice[side] = 'No flowmap for this period and species'; return }
         if (items.length > MAX_ALL) { paneNotice[side] = `${items.length} flowmaps: too many (max ${MAX_ALL}), narrow the period`; return }
         entries = items.map(i => ({ record: i.record, id: i.id, date: i.date, species: i.species, anchor: { lat: i.lat, lon: i.lon }, offset: 0 }))
-        label = `${periodText(d.sel)} · ${speciesLabel(d.species)} · ${entries.length}`
+        label = `${periodText(d.sel)} · ${speciesLabel(d.species)}${graphVersions.length > 1 ? ' · ' + d.version : ''} · ${entries.length}`
       } catch {
-        paneNotice[side] = 'Could not load the flowmaps'
+        if (token === showToken[side]) paneNotice[side] = 'Could not load the flowmaps'
         return
       } finally {
-        paneFetch[side] = false
+        if (token === showToken[side]) paneFetch[side] = false
       }
     } else {
       const i = +d.source.slice(1)
       entries = carte.getChoiceEntries(i)
       if (!entries || entries.length === 0) { paneNotice[side] = 'This choice has no flowmap'; return }
-      label = choiceText(i)
+      label = choiceText(i) + (graphVersions.length > 1 ? ' · ' + d.version : '')
     }
-    applied[side] = { source: { entries }, mode: 'flows', label, ranges: rangesOf(d.sel), speciesId: d.species, key: draftKey(draft[side]), o: { ...d } }
+    applied[side] = { source: { entries }, mode: 'flows', label, ranges: rangesOf(d.sel), speciesId: d.species, key: draftKey(d), o: { ...d } }
   }
 
   // Reprend la période et l'espèce d'un côté pour l'autre (il reste à cliquer sur Show de l'autre côté)
@@ -414,11 +450,35 @@
   })
 
   // Échange des deux côtés : fiches et cartes (superposition : les deux choix)
+  // Une seule flowmap affichée : on l'enregistre comme choix, puis on la compare dans deux versions de graphes
+  // (A : première version, B : dernière) avec le curseur
+  async function compareVersions() {
+    if (flowChainSize !== 1 || graphVersions.length < 2) return
+    carte.saveChoice(false)
+    await tick()
+    const source = `c${choiceList.length - 1}`
+    switchUsage('compare')
+    compareMode = 'slider'
+    await tick()
+    await tick()
+    // À la première ouverture de la comparaison, les deux côtés se chargent d'abord avec la période : on attend
+    // la fin de ce chargement, sinon il écraserait le nôtre
+    for (let i = 0; i < 200 && (paneFetch.A || paneFetch.B); i++) await new Promise(r => setTimeout(r, 50))
+    for (const [side, version] of [['A', graphVersions[0]], ['B', graphVersions[graphVersions.length - 1]]]) {
+      draft[side].source = source
+      draft[side].version = version
+    }
+    showSide('A')
+    showSide('B')
+  }
+
   function swapSides() {
     const t = leftChoice
     leftChoice = rightChoice
     rightChoice = t
     if (paneMode) {
+      showToken.A++; showToken.B++ // un « Show » en cours ne doit pas atterrir du mauvais côté
+      paneFetch = { A: false, B: false }
       draft = { A: draft.B, B: draft.A }
       applied = { A: applied.B, B: applied.A }
     }
@@ -525,20 +585,14 @@
 {/snippet}
 
 {#snippet neighborOptions()}
-          <label class="check">
-            <input type="checkbox" bind:checked={showFlowNeighbors} />
-            Show nearest neighbors
-          </label>
-          {#if showFlowNeighbors}
-            <div class="neighbor-settings">
-              <label>Search radius: {flowRadius} km
-                <input type="range" min="5" max="100" step="5" bind:value={flowRadius} />
-              </label>
-              <label>Date window: ± {flowWindow} days
-                <input type="range" min="1" max="5" bind:value={flowWindow} />
-              </label>
-            </div>
-          {/if}
+          <div class="neighbor-settings">
+            <label>Search radius: {flowRadius} km
+              <input type="range" min="5" max="100" step="5" bind:value={flowRadius} />
+            </label>
+            <label>Date window: ± {flowWindow} days
+              <input type="range" min="1" max="5" bind:value={flowWindow} />
+            </label>
+          </div>
 {/snippet}
 
 {#snippet displayOptions()}
@@ -640,11 +694,13 @@
           <h3>Selection</h3>
           {#if flowAll}
             <div class="flow-step"><span>
-              {flowBusy ? `Computing ${flowAllCount} flowmaps…` : `${flowAllCount} flowmaps displayed (${shownPeriod()}).`}
+              {flowBusy ? `Computing flowmaps… ${flowProgress} / ${flowAllCount}` : `${flowAllCount} flowmaps displayed (${shownPeriod()}).`}
               {flowAllKind === 'lasso' ? ' Click a selected station to remove it.' : ` Click a station with a ${ringName} ring to keep only one.`}
             </span></div>
+            {#if usage === 'chain'}{@render neighborOptions()}{/if}
           {:else if flowChainSize === 0}
             <div class="flow-step"><span>Click a station with a {ringName} ring on the map to show its flowmap, or select several with the lasso below.</span></div>
+            {#if usage === 'chain'}{@render neighborOptions()}{/if}
             <button type="button" class="all" disabled={flowTotal === 0 || flowTotal > MAX_ALL}
               title={flowTotal > MAX_ALL ? `Select a shorter period in the heatmap (max ${MAX_ALL})` : ''}
               onclick={() => carte.showAll()}>
@@ -654,6 +710,7 @@
               <div class="flow-hint">Too many: click a month in the heatmap to narrow down (max {MAX_ALL}).</div>
             {/if}
           {:else}
+            {#if usage === 'chain'}{@render neighborOptions()}{/if}
             <ul class="flow-items">
               {#each flowList as f, i}
                 <li>
@@ -685,6 +742,10 @@
                 <button type="button" onclick={() => carte.revertChoice()} title="Undo the changes and go back to the saved choice">Reset choice</button>
               {/if}
               <button type="button" onclick={() => carte.exitFlowmap()} title="Leave this display (your saved choices stay) to pick a new selection">+ New selection</button>
+              {#if graphVersions.length > 1 && flowChainSize === 1 && !flowAll}
+                <button type="button" onclick={compareVersions}
+                  title="Save this flowmap as a choice and show it in {graphVersions[0]} (left) and {graphVersions[graphVersions.length - 1]} (right) with the slider">Compare versions</button>
+              {/if}
             </div>
             {#if editing}
               <div class="flow-hint">Editing: the available points are shown. Click a station with a {ringName} ring to add its flowmap (or remove it if it is already selected), <b class="keys">Shift + drag</b> adds several.</div>
@@ -694,7 +755,7 @@
             </button>
           {/if}
             {#if usage === 'explore' || usage === 'chain'}
-            <button type="button" class="lasso-btn" class:on={lassoMode} onclick={() => lassoMode = !lassoMode}
+            <button type="button" class="lasso-btn" class:on={lassoMode} onclick={() => { lassoMode = !lassoMode; if (lassoMode) crossPick = false }}
               title="Click, then draw a loop on the map around the stations to select (Shift + drag also works)">
               {lassoMode ? '✎ Draw on the map… (click or Esc to cancel)' : '✎ Lasso'}
             </button>
@@ -706,7 +767,6 @@
         {#if usage === 'chain'}
         <section class="fsec">
           <h3>Neighbors</h3>
-          {@render neighborOptions()}
           {#if showFlowNeighbors}
             <div class="flow-hint">
               {#if flowChainSize === 0 && !flowAll}
@@ -724,10 +784,38 @@
         {/if}
 
         <!-- 3. Affichage : analyses et style des flux -->
-        {#if usage === 'explore'}
+        {#if usage === 'explore' || usage === 'chain'}
         <section class="fsec">
           <h3>Display</h3>
           {@render displayOptions()}
+          {#if showCrossHeat}
+            <div class="cross-zone">
+              {#if flowChainSize + (flowAll ? flowAllCount : 0) < 2}
+                <div class="flow-hint">Show at least two flowmaps to select a crossing zone.</div>
+              {:else}
+                <div class="zone-actions">
+                  <button type="button" onclick={() => { crossPick = false; carte.findCrossMax() }}
+                    title="Select the zone with the most crossings (weighted by edge weights) on the whole map">Find maximum</button>
+                  <button type="button" class:on={crossPick} onclick={() => { crossPick = !crossPick; if (crossPick) lassoMode = false }}
+                    title="Click on the map: the zone snaps to the strongest crossing nearby">{crossPick ? 'Click on the map…' : 'Pick on the map'}</button>
+                </div>
+                {#if crossZone}
+                  <div class="zone-info">
+                    <b>Lat {crossZone.lat}, lon {crossZone.lon}</b> · radius {crossZone.radius_km} km<br />
+                    Date: <b>{crossZone.date_mean ?? 'n/a'}</b>{' '}{#if crossZone.date_min && crossZone.date_min !== crossZone.date_max} ({crossZone.date_min} → {crossZone.date_max}){/if}<br />
+                    {crossZone.crossings} crossings · {crossZone.flowmaps} flowmaps
+                  </div>
+                  <div class="zone-actions">
+                    <button type="button" onclick={copyZone} title="Copy the zone (coordinates, dates, flowmaps) as JSON">Copy</button>
+                    <button type="button" onclick={zoneCsv} title="Download the flowmaps crossing here, with their dates">CSV</button>
+                    <button type="button" onclick={() => crossZone = null}>Clear</button>
+                  </div>
+                {:else}
+                  <div class="flow-hint">Click on the map to pick a zone, or find the maximum automatically.</div>
+                {/if}
+              {/if}
+            </div>
+          {/if}
           <label class="check" title="With several flowmaps shown, click a station with a {dark ? 'white' : 'black'} ring to highlight that flowmap and draw its crossings with the others on it">
             <input type="checkbox" bind:checked={highlightMode} />
             Highlight one flowmap
@@ -804,9 +892,11 @@
     <div class="export" title="Download the map as displayed, with its legend">
       <span>Export</span>
       <label class="export-title" title="Add a line above the map with the period, species and number of flowmaps (or the two sides), and the date"><input type="checkbox" bind:checked={exportTitle} /> Title</label>
-      <button type="button" disabled={exporting} onclick={() => exportAs('png')}>PNG</button>
-      <button type="button" disabled={exporting} onclick={() => exportAs('svg')}>SVG</button>
+      <button type="button" disabled={exportBusy} onclick={() => exportAs('png')}>PNG</button>
+      <button type="button" disabled={exportBusy} onclick={() => exportAs('svg')}>SVG</button>
     </div>
+    {#if exportBusy && !exporting}<div class="flow-hint">Wait for the computation to finish to export.</div>{/if}
+    {#if exportError}<div class="flow-hint">{exportError}</div>{/if}
     <button class="reset" disabled={!canReset} onclick={resetAll}
       title="Resets everything: period, species, all options and the map view">
       Reset
@@ -819,7 +909,7 @@
         {#each ['A', 'B'] as side, k (side)}
           <div class="pane" style={(compareMode === 'overlay' && k === 1 && !dark ? 'mix-blend-mode: multiply;' : '') + (compareMode === 'slider' && k === 1 ? 'pointer-events: none' : '')}>
             <Carte bind:this={paneRefs[k]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide={k === 0 ? 'left' : 'right'}
-              clipLeft={compareMode === 'slider' && k === 1 ? divider * 100 : null} legendRows={compareMode === 'overlay' && k === 0 ? overlayLegend : null} legendHidden={compareMode === 'overlay' && k === 1} graphVersion={applied[side]?.o.version ?? 'v1'} sideTint={compareMode === 'overlay' ? side : ''} {overlayColors} overlayTop={compareMode === 'overlay' && k === 1}
+              clipLeft={compareMode === 'slider' && k === 1 ? divider * 100 : null} legendRows={compareMode === 'overlay' && k === 0 ? overlayLegend : null} legendHidden={compareMode === 'overlay' && k === 1} graphVersion={applied[side]?.o.version ?? 'v2'} sideTint={compareMode === 'overlay' ? side : ''} {overlayColors} overlayTop={compareMode === 'overlay' && k === 1}
               readonly showFlowmaps={applied[side]?.mode !== 'points'} species={applied[side]?.speciesId ?? ''} ranges={applied[side]?.ranges ?? ''} bind:loading={paneBusy[side]}
               showArrivals={applied[side]?.o.arrivals ?? false} showCrossings={applied[side]?.o.crossings ?? false}
               showCrossHeat={applied[side]?.o.heat ?? false} crossMin={applied[side]?.o.crossMin ?? 2} monoFlows={applied[side]?.o.mono ?? false}
@@ -830,13 +920,13 @@
         {#if compareMode === 'slider'}<CompareBar bind:divider />{/if}
         {#if compareMode === 'overlay'}
           <OverlayCard bind:draftA={draft.A} bind:draftB={draft.B} {speciesList} periodA={periodText(draft.A.sel)} periodB={periodText(draft.B.sel)}
-            advanced={ALL_OPTIONS} colorA={overlayColors === 'duo' ? duoColor('A') : sideColor('A')} colorB={overlayColors === 'duo' ? duoColor('B') : sideColor('B')}
+            advanced={ALL_OPTIONS} versions={graphVersions} colorA={overlayColors === 'duo' ? duoColor('A') : sideColor('A')} colorB={overlayColors === 'duo' ? duoColor('B') : sideColor('B')}
             {editSide} onedit={s => editSide = s} onswap={swapSides} dirty={dirty.A || dirty.B}
             busy={paneBusy.A || paneBusy.B || paneFetch.A || paneFetch.B} notices={[paneNotice.A, paneNotice.B]}
             onshow={() => { showSide('A'); showSide('B') }} />
         {:else}
         {#each ['A', 'B'] as side, k (side)}
-          <SideCard advanced={ALL_OPTIONS} {side} where={compareMode === 'slider' ? (k === 0 ? 'left of the bar' : 'right of the bar') : (k === 0 ? 'left map' : 'right map')}
+          <SideCard advanced={ALL_OPTIONS} versions={graphVersions} {side} where={compareMode === 'slider' ? (k === 0 ? 'left of the bar' : 'right of the bar') : (k === 0 ? 'left map' : 'right map')}
             bind:draft={draft[side]} choices={choiceList} speciesList={speciesList} periodLabel={periodText(draft[side].sel)}
             color={sideColor(side)} active={editSide === side} onactivate={() => editSide = side} onuse={() => useForOther(side)} notice={paneNotice[side]}
             dirty={dirty[side]} busy={paneBusy[side] || paneFetch[side]} onshow={() => showSide(side)} />
@@ -845,7 +935,7 @@
       </div>
     {/if}
     <div class="pane" class:gone={paneMode}>
-    <Carte {dark} compare={false} {compareMode} bind:lassoMode {highlightMode} {leftChoice} {rightChoice} {sideLabels} bind:this={carte} bind:view bind:focus bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowAllCount bind:flowAllKind bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:editing bind:choiceModified bind:flowNotice neighborMode={voisins} {radius} {windowDays} {refDate} {species}
+    <Carte {dark} compare={false} {compareMode} bind:lassoMode bind:crossPick bind:crossZone {highlightMode} {leftChoice} {rightChoice} {sideLabels} bind:this={carte} bind:view bind:focus bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowProgress bind:flowAllCount bind:flowAllKind bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:editing bind:choiceModified bind:flowNotice neighborMode={voisins} {radius} {windowDays} {refDate} {species}
       {showHex} {showFlowmaps} {showArrivals} {showFlowNeighbors} {showCrossings} {showCrossHeat} {crossMin} {monoFlows} {flowRadius} {flowWindow} {showTips} {colorBy} {colorValues} {ranges} selectionLabels={selections.map(selectionLabel)} />
     </div>
   </main>
@@ -1075,6 +1165,11 @@
   .cmp-pick { display: block; font-size: 0.8rem; }
   .cmp-pick select { width: 100%; margin-top: 0.15rem; }
   .lasso-btn.on { background: var(--flow-accent); color: #fff; }
+  .cross-zone { display: flex; flex-direction: column; gap: 0.4rem; margin: 0.2rem 0 0.5rem; padding-left: 0.4rem; border-left: 2px solid #d6249f; }
+  .zone-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+  .zone-actions button { flex: 1; padding: 0.3rem 0.5rem; }
+  .zone-actions button.on { background: #d6249f; color: #fff; }
+  .zone-info { font-size: 0.82rem; line-height: 1.4; }
   .fsec {
     display: flex;
     flex-direction: column;

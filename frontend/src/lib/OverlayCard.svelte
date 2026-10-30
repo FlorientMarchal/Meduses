@@ -2,7 +2,7 @@
   // Fiche unique de la superposition : la période et l'espèce de chaque côté, puis des réglages communs aux deux.
   // Rien ne change à l'écran tant qu'on n'a pas cliqué sur « Show ».
   let {
-    advanced = false, draftA = $bindable(), draftB = $bindable(), speciesList = [], periodA = '', periodB = '', colorA, colorB,
+    advanced = false, versions = ['v2'], draftA = $bindable(), draftB = $bindable(), speciesList = [], periodA = '', periodB = '', colorA, colorB,
     editSide = 'A', onedit, onswap, dirty = false, busy = false, notices = ['', ''], onshow,
   } = $props()
 
@@ -26,10 +26,9 @@
           <option value="">All species</option>
           {#each speciesList as s}<option value={s.id}>{s.name}</option>{/each}
         </select>
-        {#if advanced && draftA.mode === 'flows'}
+        {#if versions.length > 1 && draftA.mode === 'flows'}
           <select value={d.version} onchange={e => { if (i === 0) draftA.version = e.target.value; else draftB.version = e.target.value }} aria-label="Graph version of {side}">
-            <option value="v1">Graphs v1</option>
-            <option value="v2">Graphs v2 (newer)</option>
+            {#each versions as v}<option value={v}>Graphs {v}</option>{/each}
           </select>
         {/if}
         {#if notices[i]}<div class="notice">{notices[i]}</div>{/if}

@@ -2,7 +2,8 @@
 // Le SVG est assemblé couche par couche, dans l'ordre de l'écran : mer, terres, calque SVG (flux, analyses),
 // points (rejoués dans un faux contexte canvas qui écrit des cercles), légende (relue dans le DOM).
 
-const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+// Les caractères de contrôle sont interdits en XML : un seul rend tout le SVG illisible
+const esc = s => String(s ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const num = n => Math.round(n * 100) / 100
 
 // Faux CanvasRenderingContext2D : ne gère que ce que dessine `paintPoints` (cercles pleins ou en anneau)
@@ -110,6 +111,13 @@ const shorten = svg => svg.replace(/ d="([^"]*)"/g, (_, d) => ` d="${d.replace(/
 
 // parts : { svgEl, wrapperEl, width, height, sea, matrix, land, borders, mapStyle, points, transparent, clipLeft, prefix }
 // Rend { defs, map, legend } : la carte (mer, terres, flux, stations) et sa légende, séparées pour pouvoir les assembler
+// Les identifiants de la carte clonée (découpages) reçoivent le préfixe de leur carte : deux cartes exportées ensemble
+// ne doivent pas partager d'identifiants
+function prefixIds(xml, prefix) {
+  if (!prefix) return xml
+  return xml.replace(/ id="([^"]+)"/g, ` id="${prefix}$1"`).replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`)
+}
+
 export function buildParts(parts) {
   const { width: W, height: H } = parts
   const prefix = parts.prefix ?? ''
@@ -130,8 +138,11 @@ export function buildParts(parts) {
     + `<path d="${parts.land}" fill="${esc(m.land)}" stroke="${esc(m.landStroke)}" stroke-width="${1 / k}"/>`
     + `<path d="${parts.borders}" fill="none" stroke="${esc(m.border)}" stroke-width="${0.5 / k}" stroke-dasharray="${3 / k} ${2 / k}"/>`
     + `</g>`)
-    + shorten(new XMLSerializer().serializeToString(clone).replace(/ xmlns="[^"]*"/, ''))
+    + shorten(prefixIds(new XMLSerializer().serializeToString(clone).replace(/ xmlns="[^"]*"/, ''), prefix))
     + `<g>${parts.points}</g>`
+  // Les terres couvrent tout le monde : chaque carte est découpée à son cadre, sinon elle déborde sur sa voisine
+  defs.push(`<clipPath id="${prefix}box"><rect width="${num(W)}" height="${num(H)}"/></clipPath>`)
+  map = `<g clip-path="url(#${prefix}box)">${map}</g>`
   // Carte de droite du curseur : seule la partie à droite de la barre est visible
   if (parts.clipLeft !== null && parts.clipLeft !== undefined) {
     const x = num(W * parts.clipLeft / 100)
@@ -167,6 +178,9 @@ export function withTitle(svg, width, height, title, date) {
   const bg = getComputedStyle(document.body).backgroundColor
   const font = getComputedStyle(document.body).fontFamily
   const inner = svg.replace('<svg ', `<svg y="${bar}" `)
+  // Titre trop long pour la largeur : on le coupe (environ 7,5 px par caractère) pour ne pas recouvrir la date
+  const room = Math.max(10, Math.floor((width - 130) / 7.5))
+  if (title.length > room) title = title.slice(0, room - 1) + '…'
   return {
     height: height + bar,
     svg: open(width, height + bar)
@@ -187,23 +201,44 @@ function save(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)
 }
 
+export function downloadText(text, filename, type = 'text/plain') {
+  save(new Blob([text], { type: `${type};charset=utf-8` }), filename)
+}
+
 export function downloadSvg(svg, name) {
   save(new Blob([svg], { type: 'image/svg+xml' }), `${name}.svg`)
 }
 
+// Les navigateurs limitent la taille d'un canvas (environ 16 384 px par côté, ~100 millions de pixels en tout)
+const MAX_SIDE = 16000
+const MAX_PIXELS = 100e6
+
 export function downloadPng(svg, W, H, name, factor = 2) {
   return new Promise((resolve, reject) => {
+    // On réduit le facteur plutôt que d'échouer sur une très grande carte
+    factor = Math.min(factor, MAX_SIDE / W, MAX_SIDE / H, Math.sqrt(MAX_PIXELS / (W * H)))
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
     const img = new Image()
     img.onload = () => {
-      const c = document.createElement('canvas')
-      c.width = Math.round(W * factor)
-      c.height = Math.round(H * factor)
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
-      URL.revokeObjectURL(url)
-      c.toBlob(b => { save(b, `${name}.png`); resolve() }, 'image/png')
+      try {
+        const c = document.createElement('canvas')
+        c.width = Math.max(1, Math.round(W * factor))
+        c.height = Math.max(1, Math.round(H * factor))
+        const g = c.getContext('2d')
+        if (!g) throw new Error('canvas unavailable')
+        g.drawImage(img, 0, 0, c.width, c.height)
+        c.toBlob(b => {
+          if (!b) return reject(new Error('The image is too large to be exported as PNG: use SVG'))
+          save(b, `${name}.png`)
+          resolve()
+        }, 'image/png')
+      } catch (e) {
+        reject(e)
+      } finally {
+        URL.revokeObjectURL(url)
+      }
     }
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('PNG export failed')) }
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('The image could not be rendered as PNG: use SVG')) }
     img.src = url
   })
 }

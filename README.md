@@ -30,7 +30,7 @@ LIRMM / MARBEC project.
 |---|---|
 | `frontend/` | User interface: Svelte 5 + d3 + Vite. `src/App.svelte` (panel and comparison), `src/lib/Carte.svelte` (map, flows, analyses), `src/lib/exportMap.js` (export), `src/lib/colors.js` (light / dark palettes) |
 | `backend/` | FastAPI API (`main.py`) and the script importing the observations into MySQL with H3 cell computation (`calcul_h3.py`) |
-| `flowmap/` | `flowpat-layout` library (flow computation) and precomputed graphs `pelagia_graphs/` (one JSON per observation). **Do not modify.** |
+| `flowmap/` | `flowpat-layout` library (flow computation) and precomputed graphs `pelagia_graphs_v2/` (one JSON per observation). **Do not modify.** |
 | `data/` | Logos and the observations source file (`BD_Cnidaria_Ctenophora.csv`, not versioned) |
 
 ## Installation
@@ -69,9 +69,9 @@ npm run dev                        # http://localhost:5173
 
 ## Notes
 
-- Flowmaps are computed in the browser (3 Web Workers) from the JSON graphs: the first display of a whole month can
+- Flowmaps are computed in the browser (Web Workers) from the JSON graphs: the first display of a whole month can
   take about twenty seconds, then the result is cached.
-- The graphs used are those in `flowmap/pelagia_graphs/` (100 trajectories per flowmap, up to 90 days).
+- The graphs used are those in `flowmap/pelagia_graphs_v2/` (100 trajectories per flowmap, up to 90 days).
 - `flowmap/pelagia_trajectories.csv` (3.4 GB, the raw trajectories used to generate the graphs) is **not** versioned
   and is not used by the site.
 - The site needs the backend and MySQL: it cannot be published as is on GitHub Pages (the API is called on

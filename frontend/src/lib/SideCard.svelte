@@ -2,7 +2,7 @@
   // Fiche de réglages d'un côté de la comparaison (flottante, dans la carte).
   // `draft` est modifié librement ; rien ne change à l'écran tant qu'on n'a pas cliqué sur « Show ».
   let {
-    side, where, color, advanced = false, draft = $bindable(), choices = [], speciesList = [], periodLabel = '',
+    side, where, color, advanced = false, versions = ['v2'], draft = $bindable(), choices = [], speciesList = [], periodLabel = '',
     active = false, onactivate, onuse, notice = '', dirty = false, busy = false, onshow,
   } = $props()
 
@@ -30,11 +30,10 @@
     </label>
 
     {/if}
-    {#if advanced && draft.mode === 'flows'}
-      <label class="row" title="The graphs of the flowmaps exist in two versions: compare them side by side">Graph version
+    {#if versions.length > 1 && draft.mode === 'flows'}
+      <label class="row" title="The graphs of the flowmaps exist in several versions: compare them side by side">Graph version
         <select bind:value={draft.version}>
-          <option value="v1">v1 (up to 90 days)</option>
-          <option value="v2">v2 (newer, up to 180 days)</option>
+          {#each versions as v}<option value={v}>{v}</option>{/each}
         </select>
       </label>
     {/if}
