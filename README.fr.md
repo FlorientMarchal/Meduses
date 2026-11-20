@@ -55,7 +55,7 @@ Le schéma des tables (`station`, `Observation`, `Taxonomie`, `Projet`) n'est pa
 
 ```bash
 cd backend
-uvicorn main:app --reload          # http://127.0.0.1:8000/api
+uvicorn main:app --reload --port 8001   # http://127.0.0.1:8001/api
 ```
 
 ### 3. Frontend
@@ -76,7 +76,7 @@ npm run dev                        # http://localhost:5173
 - `flowmap/pelagia_trajectories.csv` (3,4 Go, trajectoires brutes servant à générer les graphes) n'est **pas** versionné
   et n'est pas utilisé par le site.
 - Le site a besoin du backend et de MySQL : il ne peut pas être publié tel quel sur GitHub Pages (l'API est appelée
-  sur `http://127.0.0.1:8000`).
+  sur `http://127.0.0.1:8001`).
 - Options masquées : le code des hexagones, de la couleur des points par mois / année, des infobulles, des sélections
   multiples et des voisins d'une station est conservé ; la constante `ALL_OPTIONS` dans `frontend/src/App.svelte`
   permet de les réafficher.

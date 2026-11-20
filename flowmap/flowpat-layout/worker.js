@@ -221,12 +221,47 @@ function createChildControlPoints(node, nodes, children, flow){
 
 
 // MAIN WORKER FUNCTION
-self.onmessage = function (e) { 
-  // 1. Unpack data
-  const { currentNode, nodes, widthFactor } = e.data;
+// Les nœuds d'un flowmap sont envoyés UNE fois par worker (message 'init'), puis chaque tâche ne porte que l'identifiant
+// du nœud à traiter : évite de recopier tout le dictionnaire pour chaque nœud.
+const datasets = new Map();
 
-  // transform nodes into array if it's an object
-  let nodesArray = Array.isArray(nodes) ? nodes : Object.values(nodes);
+self.onmessage = function (e) {
+  if (e.data.type === 'init') {
+    const arr = Array.isArray(e.data.nodes) ? e.data.nodes : Object.values(e.data.nodes);
+    const byId = new Map(arr.map(n => [n.id, n]));
+    datasets.set(e.data.key, { nodesArray: arr, byId });
+    return;
+  }
+  if (e.data.type === 'release') {
+    datasets.delete(e.data.key);
+    return;
+  }
+  // Tâche groupée : une liste de nœuds d'un flowmap déjà reçu ; les résultats sont concaténés dans l'ordre des nœuds
+  if (e.data.key !== undefined && e.data.currentNodeIds !== undefined) {
+    const set = datasets.get(e.data.key);
+    const out = [];
+    for (const id of e.data.currentNodeIds) {
+      const r = processNode(set.byId.get(id), set.nodesArray);
+      for (let i = 0; i < r.length; i++) out.push(r[i]);
+    }
+    self.postMessage(out);
+    return;
+  }
+  // Tâche isolée (ancien protocole)
+  let { currentNode, nodes } = e.data;
+  let nodesArray;
+  if (e.data.key !== undefined) {
+    const set = datasets.get(e.data.key);
+    nodesArray = set.nodesArray;
+    currentNode = set.byId.get(e.data.currentNodeId);
+  } else {
+    nodesArray = Array.isArray(nodes) ? nodes : Object.values(nodes);
+  }
+  self.postMessage(processNode(currentNode, nodesArray));
+}
+
+// Calcule les points de contrôle d'un nœud (renvoie le tableau de résultats)
+function processNode(currentNode, nodesArray) {
   currentNode.children = currentNode.children || {};
   let results = [];
 
@@ -236,16 +271,14 @@ self.onmessage = function (e) {
   let childrenNodes = getChildrenById(nodesArray, currentNode);
   childrenNodes = childrenNodes.filter(c => c !== null && c !== undefined);
   if((childrenNodes===undefined && parentNodes === undefined) || (childrenNodes.length === 0 && parentNodes.length === 0)){
-    self.postMessage(results);
-    return;
+    return results;
   }
   // LEAF
   if(childrenNodes.length === 0 && parentNodes.length > 0){
     let parentsBarycenter = getBarycenter(parentNodes.map(p => [p.lon, p.lat]), parentNodes.map(p => p.weight));
     let flow = getVectorFromTwoPoints(parentsBarycenter, [currentNode.lon, currentNode.lat]);
     results = createParentControlPoints(currentNode, nodesArray, parentNodes, flow);
-    self.postMessage(results);
-    return;
+    return results;
   }
   // ROOT
   if(parentNodes.length === 0 && childrenNodes.length > 0){
@@ -253,8 +286,7 @@ self.onmessage = function (e) {
     let childrenBarycenter = getBarycenter(childrenNodes.map(c => [c.lon, c.lat]), childrenNodes.map(c => c.weight));
     let flow = getVectorFromTwoPoints([currentNode.lon, currentNode.lat], childrenBarycenter);
     results = createChildControlPoints(currentNode, nodesArray, childrenNodes, flow);
-    self.postMessage(results);
-    return;
+    return results;
   }
 
   // let parentsBarycenter = getBarycenter(parentNodes.map(p => [p.lon, p.lat]), parentNodes.map(p => p.weight));
@@ -284,6 +316,5 @@ self.onmessage = function (e) {
     ...parentResults,
     ...childResults
    ]
-   self.postMessage(results);
-   return;
+   return results;
 }

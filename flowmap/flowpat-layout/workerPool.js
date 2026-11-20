@@ -21,6 +21,11 @@ export class WorkerPool {
     }
   }
 
+  // Envoie un message à tous les workers (sans réponse attendue) ; chaque worker le traite dans l'ordre de ses messages
+  broadcast(data) {
+    this.workers.forEach((w) => w.postMessage(data));
+  }
+
   runTask(data) {
     return new Promise((resolve) => {
       const task = { data, resolve };

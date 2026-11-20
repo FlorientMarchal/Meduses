@@ -129,6 +129,13 @@ export function buildParts(parts) {
   clone.setAttribute('y', 0)
   clone.setAttribute('width', num(W))
   clone.setAttribute('height', num(H))
+  // Les flux et croisements sont dans un second SVG (superposé) : on les recopie dans le même dessin, dans le même ordre
+  // Ordre de l'écran : flux (dessinés sur canvas à l'écran, régénérés en SVG), heatmap des croisements, puis croisements
+  const FLOWS = '__flows__'
+  if (parts.flowPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', FLOWS); clone.appendChild(mark) }
+  if (parts.analysisSvgEl) for (const node of parts.analysisSvgEl.childNodes) clone.appendChild(node.cloneNode(true))
+  // Tronçons de croisement (dessinés sur canvas à l'écran), au-dessus de tout le reste
+  if (parts.crossPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', '__cross__'); clone.appendChild(mark) }
   const defs = []
   const origin = parts.wrapperEl.getBoundingClientRect()
   const legend = legendToSvg(parts.wrapperEl, origin, defs, prefix)
@@ -138,7 +145,7 @@ export function buildParts(parts) {
     + `<path d="${parts.land}" fill="${esc(m.land)}" stroke="${esc(m.landStroke)}" stroke-width="${1 / k}"/>`
     + `<path d="${parts.borders}" fill="none" stroke="${esc(m.border)}" stroke-width="${0.5 / k}" stroke-dasharray="${3 / k} ${2 / k}"/>`
     + `</g>`)
-    + shorten(prefixIds(new XMLSerializer().serializeToString(clone).replace(/ xmlns="[^"]*"/, ''), prefix))
+    + shorten(prefixIds(new XMLSerializer().serializeToString(clone).replace(/ xmlns="[^"]*"/, '').replace(/<g id="__flows__"\s*\/>|<g id="__flows__"><\/g>/, () => parts.flowPaths || '').replace(/<g id="__cross__"\s*\/>|<g id="__cross__"><\/g>/, () => parts.crossPaths || ''), prefix))
     + `<g>${parts.points}</g>`
   // Les terres couvrent tout le monde : chaque carte est découpée à son cadre, sinon elle déborde sur sa voisine
   defs.push(`<clipPath id="${prefix}box"><rect width="${num(W)}" height="${num(H)}"/></clipPath>`)
@@ -166,8 +173,8 @@ export function compose({ width, height, background, panes, bar }) {
     + panes.map(p => `<g transform="translate(${num(p.x)} ${num(p.y)})"${p.blend ? ` style="mix-blend-mode: ${p.blend}"` : ''}>${p.map}</g>`).join('')
     + panes.map(p => `<g transform="translate(${num(p.x)} ${num(p.y)})">${p.legend}</g>`).join('')
     + (bar === null ? '' : `<g><rect x="${num(bar - 1)}" y="0" width="2" height="${num(height)}" fill="#fff" stroke="rgba(0,0,0,0.35)"/>`
-      + `<rect x="${num(bar - 14)}" y="${num(height / 2 - 11)}" width="28" height="22" rx="11" fill="#fff"/>`
-      + `<text x="${num(bar)}" y="${num(height / 2)}" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#333">◂▸</text></g>`)
+      + `<rect x="${num(bar - 15)}" y="${num(height / 2 - 10)}" width="30" height="20" rx="10" fill="#fff"/>`
+      + `<path d="M${num(bar - 3)} ${num(height / 2 - 3.5)} L${num(bar - 6.2)} ${num(height / 2)} L${num(bar - 3)} ${num(height / 2 + 3.5)} M${num(bar + 3)} ${num(height / 2 - 3.5)} L${num(bar + 6.2)} ${num(height / 2)} L${num(bar + 3)} ${num(height / 2 + 3.5)}" fill="none" stroke="#555" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></g>`)
     + '</svg>'
 }
 

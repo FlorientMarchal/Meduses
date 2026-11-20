@@ -1,5 +1,6 @@
 <script>
   import { onMount, untrack, tick } from 'svelte'
+  import { API_URL } from './lib/config.js'
   import Carte from './lib/Carte.svelte'
   import Heatmap from './lib/Heatmap.svelte'
   import SideCard from './lib/SideCard.svelte'
@@ -10,7 +11,7 @@
   import lirmmLogo from './assets/lirmm-logo.png'
   import marbecLogo from './assets/marbec-logo-transparent.png'
 
-  const API = 'http://127.0.0.1:8000/api'
+  const API = API_URL
 
   // Interface centrée sur les flowmaps : les options qui n'en relèvent pas directement (hexagones, couleur des points,
   // infobulles, sélections multiples, voisins de stations, choix de version des graphes, mode « stations seules »)
@@ -118,6 +119,7 @@
   let showCrossHeat = $state(false)
   let crossMin = $state(2)
   let monoFlows = $state(false)
+  let mergeFlows = $state(false)
   let flowRadius = $state(20)
   let flowWindow = $state(5)
   let carte
@@ -183,7 +185,7 @@
   let highlightMode = $state(false)
   // Slider et côte à côte : une carte par côté, avec sa fiche de réglages (« brouillon ») ; le bouton Show copie le
   // brouillon dans les options « appliquées » de la carte du côté. Superposition : réglages communs, carte unique.
-  const newSide = () => ({ mode: 'flows', version: 'v2', source: 'period', sel: [], species: '', neighbors: false, radius: 20, window: 5, arrivals: false, crossings: false, crossMin: 2, heat: false, mono: false })
+  const newSide = () => ({ mode: 'flows', version: 'v3', source: 'period', sel: [], species: '', neighbors: false, radius: 20, window: 5, arrivals: false, crossings: false, crossMin: 2, heat: false, mono: false })
   let draft = $state({ A: newSide(), B: newSide() })
   let applied = $state({ A: null, B: null })
   let paneMode = $derived(compare)
@@ -254,20 +256,25 @@
 
   onMount(() => {
     measureLeft()
-    const resizer = new ResizeObserver(measureLeft)
+    // Mesure à l'image suivante : measureLeft modifie la hauteur de la heatmap, que ce même observateur surveille
+    // (au plus une mesure toutes les 300 ms : la mesure force une mise en page complète, très coûteuse avec des dizaines
+    // de milliers de tracés, et le compteur « Computing… » du panneau la déclencherait à chaque image)
+    let frame = 0
+    const later = () => { clearTimeout(frame); frame = setTimeout(() => requestAnimationFrame(measureLeft), 300) }
+    const resizer = new ResizeObserver(later)
     resizer.observe(mapEl)
     resizer.observe(leftEl)
     resizer.observe(heatmapEl)
-    const changes = new MutationObserver(measureLeft)
+    const changes = new MutationObserver(later)
     changes.observe(leftEl, { childList: true, subtree: true, characterData: true })
-    return () => { resizer.disconnect(); changes.disconnect() }
+    return () => { clearTimeout(frame); resizer.disconnect(); changes.disconnect() }
   })
 
   // Versions des graphes disponibles (un sélecteur apparaît dans les fiches de comparaison s'il y en a plusieurs)
-  let graphVersions = $state(['v2'])
+  let graphVersions = $state(['v3'])
 
   onMount(async () => {
-    try { graphVersions = await (await fetch(`${API}/flowmap-versions`)).json() } catch { /* on reste sur la v2 */ }
+    try { graphVersions = await (await fetch(`${API}/flowmap-versions`)).json() } catch { /* on reste sur la v3 */ }
     const response = await fetch(`${API}/years`)
     const years = await response.json()
     yearFirst = years.min
@@ -311,7 +318,7 @@
   let canReset = $derived(
     compare || selections.length > 0 || speciesSearch !== '' || flowChainSize > 0 || flowAll || mapZoomed || choiceList.length > 0 ||
     showHex || colorPoints || multiple || showTips || showArrivals || showFlowNeighbors || showCrossings || showCrossHeat ||
-    monoFlows || voisins || crossMin !== 2 || flowRadius !== 20 || flowWindow !== 5 || radius !== 50 || windowDays !== 30
+    monoFlows || mergeFlows || voisins || crossMin !== 2 || flowRadius !== 20 || flowWindow !== 5 || radius !== 50 || windowDays !== 30
   )
 
   // Remet TOUT à zéro : période, espèce, toutes les cases et curseurs, flowmaps affichés et vue de la carte
@@ -339,6 +346,7 @@
     showCrossings = false
     showCrossHeat = false
     monoFlows = false
+    mergeFlows = false
     crossMin = 2
     flowRadius = 20
     flowWindow = 5
@@ -400,6 +408,34 @@
     }
     applied[side] = { source: { entries }, mode: 'flows', label, ranges: rangesOf(d.sel), speciesId: d.species, key: draftKey(d), o: { ...d } }
   }
+
+  // Message de chaque fiche tenu à jour dès qu'on change la période, l'espèce ou la version (sans attendre « Show ») :
+  // nombre de flowmaps trop grand, ou aucun. Un petit délai évite une requête à chaque case survolée de la heatmap.
+  const liveToken = { A: 0, B: 0 }
+  const liveTimer = {}
+  function liveCheck(side, d) {
+    clearTimeout(liveTimer[side])
+    const token = ++liveToken[side]
+    if (d.mode !== 'flows' || d.source !== 'period') { paneNotice[side] = ''; return }
+    liveTimer[side] = setTimeout(async () => {
+      try {
+        const response = await fetch(`${API}/flowmaps?ranges=${d.ranges}&species=${d.species}&version=${d.version}`)
+        if (!response.ok || token !== liveToken[side]) return
+        const n = (await response.json()).length
+        if (token !== liveToken[side]) return
+        paneNotice[side] = n === 0 ? 'No flowmap for this period and species'
+          : n > MAX_ALL ? `${n} flowmaps: too many (max ${MAX_ALL}), narrow the period` : ''
+      } catch { /* on garde le message actuel */ }
+    }, 250)
+  }
+  $effect(() => {
+    if (!paneMode) return
+    for (const side of ['A', 'B']) {
+      const d = draft[side]
+      const snap = { mode: d.mode, source: d.source, version: d.version, species: d.species, ranges: rangesOf(d.sel) }
+      untrack(() => liveCheck(side, snap))
+    }
+  })
 
   // Reprend la période et l'espèce d'un côté pour l'autre (il reste à cliquer sur Show de l'autre côté)
   function useForOther(from) {
@@ -477,10 +513,15 @@
     leftChoice = rightChoice
     rightChoice = t
     if (paneMode) {
+      const loading = { A: paneFetch.A, B: paneFetch.B }
       showToken.A++; showToken.B++ // un « Show » en cours ne doit pas atterrir du mauvais côté
       paneFetch = { A: false, B: false }
       draft = { A: draft.B, B: draft.A }
       applied = { A: applied.B, B: applied.A }
+      paneNotice = { A: paneNotice.B, B: paneNotice.A }
+      // Le chargement annulé n'est pas perdu : sa fiche est passée de l'autre côté, on l'y relance
+      if (loading.B) showSide('A')
+      if (loading.A) showSide('B')
     }
   }
 
@@ -616,6 +657,10 @@
           <label class="check">
             <input type="checkbox" bind:checked={monoFlows} />
             Single-color flowmaps
+          </label>
+          <label class="check" title="Replace the displayed flowmaps with ONE graph computed from all their trajectories, grouped with the search radius and the date window set under Neighbors (the first time can take a while)">
+            <input type="checkbox" bind:checked={mergeFlows} />
+            Merge into one flowmap
           </label>
 {/snippet}
 
@@ -909,7 +954,7 @@
         {#each ['A', 'B'] as side, k (side)}
           <div class="pane" style={(compareMode === 'overlay' && k === 1 && !dark ? 'mix-blend-mode: multiply;' : '') + (compareMode === 'slider' && k === 1 ? 'pointer-events: none' : '')}>
             <Carte bind:this={paneRefs[k]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide={k === 0 ? 'left' : 'right'}
-              clipLeft={compareMode === 'slider' && k === 1 ? divider * 100 : null} legendRows={compareMode === 'overlay' && k === 0 ? overlayLegend : null} legendHidden={compareMode === 'overlay' && k === 1} graphVersion={applied[side]?.o.version ?? 'v2'} sideTint={compareMode === 'overlay' ? side : ''} {overlayColors} overlayTop={compareMode === 'overlay' && k === 1}
+              clipLeft={compareMode === 'slider' && k === 1 ? divider * 100 : null} legendRows={compareMode === 'overlay' && k === 0 ? overlayLegend : null} legendHidden={compareMode === 'overlay' && k === 1} graphVersion={applied[side]?.o.version ?? 'v3'} sideTint={compareMode === 'overlay' ? side : ''} {overlayColors} overlayTop={compareMode === 'overlay' && k === 1}
               readonly showFlowmaps={applied[side]?.mode !== 'points'} species={applied[side]?.speciesId ?? ''} ranges={applied[side]?.ranges ?? ''} bind:loading={paneBusy[side]}
               showArrivals={applied[side]?.o.arrivals ?? false} showCrossings={applied[side]?.o.crossings ?? false}
               showCrossHeat={applied[side]?.o.heat ?? false} crossMin={applied[side]?.o.crossMin ?? 2} monoFlows={applied[side]?.o.mono ?? false}
@@ -936,7 +981,7 @@
     {/if}
     <div class="pane" class:gone={paneMode}>
     <Carte {dark} compare={false} {compareMode} bind:lassoMode bind:crossPick bind:crossZone {highlightMode} {leftChoice} {rightChoice} {sideLabels} bind:this={carte} bind:view bind:focus bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowProgress bind:flowAllCount bind:flowAllKind bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:editing bind:choiceModified bind:flowNotice neighborMode={voisins} {radius} {windowDays} {refDate} {species}
-      {showHex} {showFlowmaps} {showArrivals} {showFlowNeighbors} {showCrossings} {showCrossHeat} {crossMin} {monoFlows} {flowRadius} {flowWindow} {showTips} {colorBy} {colorValues} {ranges} selectionLabels={selections.map(selectionLabel)} />
+      {showHex} {showFlowmaps} {showArrivals} {showFlowNeighbors} {showCrossings} {showCrossHeat} {crossMin} {monoFlows} {mergeFlows} {flowRadius} {flowWindow} {showTips} {colorBy} {colorValues} {ranges} selectionLabels={selections.map(selectionLabel)} />
     </div>
   </main>
 

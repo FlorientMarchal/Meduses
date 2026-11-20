@@ -1,8 +1,9 @@
 <script>
   import * as d3 from 'd3'
+  import { API_URL } from './config.js'
   import { NO_DATA, selectionColor, countColorScale, countGradient, setDark } from './colors.js'
 
-  const API = 'http://127.0.0.1:8000/api'
+  const API = API_URL
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 

@@ -6,6 +6,7 @@
 
 <script>
   import { onMount, untrack } from 'svelte'
+  import { API_URL } from './config.js'
   import * as d3 from 'd3'
   import { feature, mesh } from 'topojson-client'
   import { SvgContext, buildParts } from './exportMap.js'
@@ -16,13 +17,13 @@
     pointColorizer, arrivalColor, arrivalGradient, crossingColor, crossingGradient, crossingHeatColor, crossingHeatGradient, FLOW_MONO, FLOW_NEUTRAL, flowTimeColor, flowGradient, candidateColor, candidateGradient, countGradient, categoryGradient, gapGradient, countColorScale
   } from './colors.js'
 
-  const API = 'http://127.0.0.1:8000/api'
+  const API = API_URL
   const BOUNDS = { type: 'MultiPoint', coordinates: [[-10, 28], [41, 48.5]] }
   const RADIUS = 2.6
   const RADIUS_MAX = 9
   const STROKE = 0.5
 
-  let { showHex = false, showFlowmaps = false, showArrivals = false, compare = false, compareMode = 'overlay', overlayColors = 'scale', sideTint = '', overlayTop = false, clipLeft = null, highlightMode = false, legendRows = null, legendHidden = false, graphVersion = 'v2', lassoMode = $bindable(false), crossPick = $bindable(false), crossZone = $bindable(null), source = null, legendSide = '', syncTransform = null, onzoomed = null, readonly = false, title = '', leftChoice = -1, rightChoice = -1, sideLabels = ['', ''], showFlowNeighbors = false, dark = false, showCrossings = false, showCrossHeat = false, crossMin = 2, monoFlows = false, flowRadius = 20, flowWindow = 7, showTips = false, colorBy = null, colorValues = [], selectionLabels = [], ranges = '',
+  let { showHex = false, showFlowmaps = false, showArrivals = false, compare = false, compareMode = 'overlay', overlayColors = 'scale', sideTint = '', overlayTop = false, clipLeft = null, highlightMode = false, legendRows = null, legendHidden = false, graphVersion = 'v3', lassoMode = $bindable(false), crossPick = $bindable(false), crossZone = $bindable(null), source = null, legendSide = '', syncTransform = null, onzoomed = null, readonly = false, title = '', leftChoice = -1, rightChoice = -1, sideLabels = ['', ''], showFlowNeighbors = false, dark = false, showCrossings = false, showCrossHeat = false, crossMin = 2, monoFlows = false, mergeFlows = false, flowRadius = 20, flowWindow = 7, showTips = false, colorBy = null, colorValues = [], selectionLabels = [], ranges = '',
       view = $bindable(null), species = '', neighborMode = false, radius = 50, windowDays = 30, refDate = null,
       focus = $bindable(null), flowList = $bindable([]), candidateCount = $bindable(0), flowTotal = $bindable(0), flowAll = $bindable(false), flowBusy = $bindable(false), flowProgress = $bindable(0), flowAllCount = $bindable(0), choiceList = $bindable([]), activeChoice = $bindable(-1), zoomed = $bindable(false), loading = $bindable(false), editing = $bindable(false), choiceModified = $bindable(false), flowAllKind = $bindable('month'), flowNotice = $bindable('') } = $props()
 
@@ -60,7 +61,7 @@
       height: rect.height,
       rect,
       ...buildParts({
-        svgEl, wrapperEl: svgEl.parentElement, width: rect.width, height: rect.height, prefix,
+        svgEl, analysisSvgEl, flowPaths: flowsToSvg(), crossPaths: crossToSvg(), wrapperEl: svgEl.parentElement, width: rect.width, height: rect.height, prefix,
         sea: getComputedStyle(svgEl.parentElement).backgroundColor,
         matrix: [scale * transform.k, offX + scale * transform.x, offY + scale * transform.y],
         land: path(land),
@@ -77,7 +78,12 @@
 
   // Flowmaps : numéro de station -> liste de ses flowmaps (observation, date, espèce).
   // Un clic sur la carte propose les flowmaps des stations proches du clic dans un menu (`flowMenu`).
-  const FLOW_CLICK_RADIUS = 15
+  // Un clic choisit les stations à moins de FLOW_CLICK_RADIUS pixels ; entre ce rayon et FLOW_NEAR_MISS_RADIUS, c'est un
+  // « presque » : on ne fait rien (un clic dans le vide, lui, efface l'affichage)
+  const FLOW_CLICK_RADIUS = 22
+  // Heatmap des croisements : par-dessus les flux (qui gardent leurs couleurs), un peu translucide pour les laisser voir
+  const HEAT_FILL_OPACITY = 0.5
+  const FLOW_NEAR_MISS_RADIUS = 40
   let flowByStation = new Map()
   // Tous les flowmaps (toutes périodes, espèce choisie) : un voisin peut avoir son flowmap hors de la période affichée
   let flowByStationAll = new Map()
@@ -129,11 +135,13 @@
         const chain = sideChains[side]
         const own = new Set(chain.map(e => e.id))
         const lists = await Promise.all(chain.map(e => getCandidates(e.record)))
+        await ensureAllList()
         if (myRequest !== candidateRequest) return
         const merged = new Map()
         for (const list of lists) {
           for (const c of list) {
             if (own.has(c.id)) continue // une station déjà dans le choix n'est pas un voisin
+            if (!hasFlowmap(c)) continue // pas de flowmap : rien à afficher en cliquant
             const found = merged.get(c.id)
             if (!found || c.weight > found.weight) merged.set(c.id, { weight: c.weight, lat: c.lat, lon: c.lon })
           }
@@ -160,6 +168,7 @@
     }
     const chain = [...flowChain]
     const lists = await Promise.all(chain.map(entry => getCandidates(entry.record)))
+    await ensureAllList()
     if (myRequest !== candidateRequest) return
 
     const merged = new Map()
@@ -167,6 +176,7 @@
       for (const c of list) {
         // Une station déjà sélectionnée (affichée) n'est plus proposée comme voisin
         if (chainStations.has(c.id)) continue
+        if (!hasFlowmap(c)) continue // pas de flowmap : rien à afficher en cliquant
         const match = { ...c, parentOffset: chain[i].offset }
         if (!merged.has(c.id)) merged.set(c.id, { weight: c.weight, lat: c.lat, lon: c.lon, matches: [] })
         const found = merged.get(c.id)
@@ -189,23 +199,30 @@
   let analysisShown = $derived(flowShown)
   let flowMaxTime = $state(0)
   let maxCount = $state(0)
-  let flowLayer
 
   async function loadFlowList() {
     pending++
     try { await loadFlowListNow() } finally { pending-- }
   }
 
-  async function loadFlowListNow() {
-    if (allListSpecies !== species) {
-      const everything = await (await fetch(`${API}/flowmaps?ranges=&species=${species}&version=${graphVersion}`)).json()
-      flowByStationAll = new Map()
-      for (const f of everything) {
-        if (!flowByStationAll.has(f.id)) flowByStationAll.set(f.id, [])
-        flowByStationAll.get(f.id).push(f)
-      }
-      allListSpecies = species
+  // Tous les flowmaps (toutes périodes) de l'espèce choisie, par station
+  async function ensureAllList() {
+    if (allListSpecies === species) return
+    const everything = await (await fetch(`${API}/flowmaps?ranges=&species=${species}&version=${graphVersion}`)).json()
+    flowByStationAll = new Map()
+    for (const f of everything) {
+      if (!flowByStationAll.has(f.id)) flowByStationAll.set(f.id, [])
+      flowByStationAll.get(f.id).push(f)
     }
+    allListSpecies = species
+  }
+
+  // Un voisin n'est proposé que s'il a un flowmap à l'une des dates de correspondance : c'est ce flowmap que le clic ajoute
+  // (beaucoup d'observations voisines n'ont pas de graphe : pas de trajectoires simulées, ou génération échouée)
+  const hasFlowmap = c => (flowByStationAll.get(c.id) ?? []).some(f => f.date && (c.dates ?? []).includes(f.date))
+
+  async function loadFlowListNow() {
+    await ensureAllList()
     const response = await fetch(`${API}/flowmaps?ranges=${ranges}&species=${species}&version=${graphVersion}`)
     const list = await response.json()
     flowByStation = new Map()
@@ -264,8 +281,8 @@
   }
 
   // Flowmaps des stations proches du clic (en pixels), les plus proches d'abord
-  function flowmapsNear(mx, my) {
-    const maxDistance = FLOW_CLICK_RADIUS / scale
+  function flowmapsNear(mx, my, radius = FLOW_CLICK_RADIUS) {
+    const maxDistance = radius / scale
     const items = []
     // Stations cliquables : sans flowmap affiché, celles des flowmaps de la période ; avec un flowmap affiché, ses
     // stations et ses voisins (qui peuvent avoir leur flowmap hors de la période de la heatmap)
@@ -352,6 +369,8 @@
 
   function onFlowClick(mx, my) {
     const items = flowmapsNear(mx, my)
+    // Clic juste à côté d'une station : on n'efface rien (sinon un petit écart de la souris vide l'affichage)
+    if (items.length === 0 && flowmapsNear(mx, my, FLOW_NEAR_MISS_RADIUS).length > 0) return
     if (highlightMode && flowChain.length > 0) {
       // Mise en valeur : on choisit parmi les flowmaps affichés (un clic dans le vide retire la mise en valeur)
       const shown = items.filter(i => flowChain.some(e => e.record === i.record))
@@ -528,8 +547,8 @@
     chainStations = new Set()
     lastRenderSig = ''
     arrivalKey = ''
-    flowLayer.selectAll('path').remove()
-    crossLayer.selectAll('path').remove()
+    clearFlows()
+    clearCross()
     arrivalG.selectAll('*').remove()
     heatG.selectAll('*').remove()
     drawPoints()
@@ -756,7 +775,7 @@
     flowMenu = null
     hoveredStation = null
     resetChain()
-    if (flowLayer) drawFlowmap()
+    if (flowCtx) drawFlowmap()
     loadCandidates()
     if (ctx) drawPoints()
   }
@@ -819,6 +838,7 @@
     const vb = visibleBox()
     arrivalOrigin = { x0: vb.x0, y0: vb.y0 }
     arrivalLayer.attr('transform', `translate(${vb.x0}, ${vb.y0})`)
+    heatLayer.attr('transform', `translate(${vb.x0}, ${vb.y0})`)
     arrivalG.selectAll('*').remove()
     heatG.selectAll('*').remove()
     if (key === '') return
@@ -844,7 +864,9 @@
     const known = crossCaches.get(key)
     if (known) return known
     const segs = []
-    const points = [] // tous les points d'intersection { lon, lat }
+    // Tous les points d'intersection, en tableaux de nombres (un par champ) : il peut y en avoir plusieurs millions,
+    // et autant d'objets feraient exploser la mémoire et figeraient la page
+    const points = { n: 0, lon: [], lat: [], w: [], ia: [], ib: [], ta: [], tb: [] }
     chain.forEach((entry, idx) => {
       // Mêmes positions que celles dessinées : départ ramené sur la station, décalage qui s'estompe avec le temps
       const nodes = new Map(entry.graph.nodes.map(n => [n.id, n]))
@@ -863,7 +885,7 @@
         const [x0, y0] = at(a)
         const [x1, y1] = at(b)
         const cos = Math.cos(((y0 + y1) / 2) * Math.PI / 180)
-        segs.push({ idx, rec: entry.record, key: edgeKey(idx, e.source, e.target), x0, y0, x1, y1, cos, km: Math.hypot((x1 - x0) * cos, y1 - y0) * 111.2, w: e.weight ?? 1, t0: a.time, t1: b.time, hits: [] })
+        segs.push({ idx, rec: entry.record, key: edgeKey(idx, e.source, e.target), x0, y0, x1, y1, cos, km: Math.hypot((x1 - x0) * cos, y1 - y0) * 111.2, w: e.weight ?? 1, t0: a.time, t1: b.time, ht: [], ho: [] })
       }
     })
 
@@ -906,9 +928,11 @@
           // Poids du croisement : produit des poids des deux arêtes (part des trajectoires de chacune), pour que deux
           // branches principales comptent beaucoup plus que deux branches rares
           // ia / ib : flowmaps qui se croisent ; ta / tb : jours avant leur observation au moment du croisement
-          points.push({ lon: px, lat: py, w: A.w * B.w, ia: A.idx, ib: B.idx, ta: A.t0 + (A.t1 - A.t0) * t, tb: B.t0 + (B.t1 - B.t0) * u })
-          A.hits.push({ t, other: B.idx })
-          B.hits.push({ t: u, other: A.idx })
+          points.lon.push(px); points.lat.push(py); points.w.push(A.w * B.w); points.ia.push(A.idx); points.ib.push(B.idx)
+          points.ta.push(A.t0 + (A.t1 - A.t0) * t); points.tb.push(B.t0 + (B.t1 - B.t0) * u)
+          points.n++
+          A.ht.push(t); A.ho.push(B.idx)
+          B.ht.push(u); B.ho.push(A.idx)
         }
       }
     }
@@ -916,19 +940,21 @@
     // Regroupe les intersections presque au même endroit le long d'une arête
     const profiles = new Map()
     for (const sg of segs) {
-      if (sg.hits.length === 0) continue
-      sg.hits.sort((a, b) => a.t - b.t)
+      if (sg.ht.length === 0) continue
+      // Ordre croissant de t (à égalité, l'ordre d'arrivée : même résultat que l'ancien tri stable des objets)
+      const order = sg.ht.map((_, i) => i).sort((a, b) => sg.ht[a] - sg.ht[b] || a - b)
       const gap = sg.km > 0 ? CROSS_GROUP_KM / sg.km : 1
       const groups = []
       let current = null
-      for (const h of sg.hits) {
-        if (current && h.t - current.last <= gap) {
-          current.last = h.t
-          current.sum += h.t
+      for (const i of order) {
+        const t = sg.ht[i]
+        if (current && t - current.last <= gap) {
+          current.last = t
+          current.sum += t
           current.count++
-          current.others.add(h.other)
+          current.others.add(sg.ho[i])
         } else {
-          current = { last: h.t, sum: h.t, count: 1, others: new Set([h.other]) }
+          current = { last: t, sum: t, count: 1, others: new Set([sg.ho[i]]) }
           groups.push(current)
         }
       }
@@ -944,7 +970,6 @@
   // tronçons où AU MOINS UN AUTRE flowmap passe au même endroit (nombre de flowmaps différents en couleur).
   // Le point de croisement est repéré le long de l'arête (de 0 à 1) puis reporté sur le tracé du flux avec un pointillé.
   let crossMax = $state(0)
-  let crossLayer
 
   // Racine : la plupart des croisements sont faibles, on garde de la différence entre 2, 3 et 4 flowmaps
   const overlapColor = (n, max = crossMax) => crossingColor(max > crossMin ? Math.sqrt((n - crossMin) / (max - crossMin)) : 1)
@@ -988,11 +1013,57 @@
     const parts = []
     let at = 0
     for (const [a, b] of runs) {
-      parts.push(((a - at) * 1000).toFixed(1), ((b - a) * 1000).toFixed(1))
+      parts.push((a - at) * 1000, (b - a) * 1000)
       at = b
     }
-    parts.push('2000')
-    return parts.join(' ')
+    parts.push(2000)
+    return parts
+  }
+  const dashText = parts => parts.map(v => (v === 2000 ? '2000' : v.toFixed(1))).join(' ')
+
+  // Points échantillonnés de la courbe lissée d'un flux, avec leurs longueurs cumulées : un tronçon de croisement est repéré
+  // par ses fractions du tracé (de 0 à 1) ; on le retrouve ici pour le dessiner comme un court segment plein
+  function curveSamples(f) {
+    if (f._s) return f._s
+    const xs = [], ys = [], cum = []
+    let len = 0
+    const add = (x, y) => {
+      if (xs.length) len += Math.hypot(x - xs[xs.length - 1], y - ys[ys.length - 1])
+      xs.push(x); ys.push(y); cum.push(len)
+    }
+    const rec = {
+      moveTo(x, y) { add(x, y) },
+      lineTo(x, y) { add(x, y) },
+      closePath() {},
+      bezierCurveTo(x1, y1, x2, y2, x, y) {
+        const px = xs[xs.length - 1], py = ys[ys.length - 1]
+        for (let i = 1; i <= 8; i++) {
+          const t = i / 8, u = 1 - t
+          add(u * u * u * px + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x,
+              u * u * u * py + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y)
+        }
+      },
+    }
+    d3.line().curve(d3.curveBasis).context(rec)(f.points.map(p => p.point))
+    return (f._s = { xs, ys, cum, total: len })
+  }
+
+  // Ajoute au chemin du contexte le tronçon [a, b] (fractions du tracé) de la courbe d'un flux
+  function addRun(c, S, a, b) {
+    const { xs, ys, cum, total } = S
+    if (!(total > 0)) return
+    const at = (s, from) => {
+      let i = from
+      while (i < cum.length - 2 && cum[i + 1] < s) i++
+      const seg = cum[i + 1] - cum[i]
+      const t = seg > 0 ? Math.min(1, Math.max(0, (s - cum[i]) / seg)) : 0
+      return [i, xs[i] + (xs[i + 1] - xs[i]) * t, ys[i] + (ys[i + 1] - ys[i]) * t]
+    }
+    const [i0, x0, y0] = at(a * total, 0)
+    const [i1, x1, y1] = at(b * total, i0)
+    c.moveTo(x0, y0)
+    for (let j = i0 + 1; j <= i1; j++) c.lineTo(xs[j], ys[j])
+    c.lineTo(x1, y1)
   }
 
   // Couleur d'un flux : en superposition, la teinte de son côté (échelle de temps ou couleur unie) ; sinon temps / couleur unique
@@ -1001,38 +1072,37 @@
     return monoFlows ? FLOW_MONO : flowTimeColor(f.t / maxTime)
   }
 
+  // Couleur d'arrivée d'un flux fusionné (dégradé le long du flux) ; null = couleur unie
+  function flowEnd(f, maxTime) {
+    if (f.t2 === undefined || sideTint || monoFlows) return null
+    return flowTimeColor(f.t2 / maxTime)
+  }
+
   // Colore les flux d'une couche : couleur unique, croisements ou temps. `cross` reçoit les tronçons de chevauchement.
   // Renvoie le plus grand nombre de flowmaps qui se chevauchent (pour la légende).
-  function recolorLayer(layer, cross, chain, maxTime) {
-    const paths = layer.selectAll('path')
-    // Remet l'aspect normal (une mise en valeur précédente avait estompé / épaissi certains flux)
-    paths.attr('stroke-opacity', sideTint ? 0.7 : 0.8).attr('stroke-width', f => f.weight)
-    cross.selectAll('path').remove()
+  function recolorLayer(chain, maxTime) {
+    clearCross()
+    const opacity = () => (sideTint ? 0.7 : 0.8)
     if (!showCrossings) {
-      paths.sort((a, b) => a.t - b.t).attr('stroke', f => flowStroke(f, maxTime))
+      // Aspect normal (une mise en valeur précédente avait estompé certains flux) : couleur du temps ou couleur unique
+      flowStyle = { stroke: f => flowStroke(f, maxTime), end: f => flowEnd(f, maxTime), opacity, order: null }
+      paintFlows()
       return 0
     }
-    paths.attr('stroke', FLOW_NEUTRAL)
+    flowStyle = { stroke: () => FLOW_NEUTRAL, opacity, order: null }
+    paintFlows()
     const { profiles } = crossingEdges(chain)
     const pieces = []
-    for (const f of paths.data()) {
+    for (const f of flowData) {
       const hits = profiles.get(edgeKey(f.e, f.points[0].parentId, f.points[0].childId))
       if (!hits) continue
-      for (const [n, runs] of overlapRuns(hits, flowLengthPx(f))) pieces.push({ f, n, dash: dashFor(runs) })
+      for (const [n, runs] of overlapRuns(hits, flowLengthPx(f))) pieces.push({ f, n, runs })
     }
     const max = d3.max(pieces, p => p.n) || 0
-    pieces.sort((a, b) => a.n - b.n)
-    const line = d3.line().curve(d3.curveBasis)
-    cross.selectAll('path')
-      .data(pieces)
-      .join('path')
-      .attr('d', p => line(p.f.points.map(q => q.point)))
-      .attr('pathLength', 1000)
-      .attr('fill', 'none')
-      .attr('stroke', p => overlapColor(p.n, max))
-      .attr('stroke-width', p => p.f.weight)
-      .attr('stroke-dasharray', p => p.dash)
-      .attr('stroke-opacity', 0.95)
+    // niveaux croissants (les plus forts par-dessus), puis par épaisseur : chaque groupe est tracé en un seul trait
+    pieces.sort((a, b) => a.n - b.n || widthKey(a.f.weight) - widthKey(b.f.weight))
+    crossPieces = pieces.map(p => ({ ...p, color: overlapColor(p.n, max), opacity: 0.95 }))
+    paintCross()
     return max
   }
 
@@ -1052,52 +1122,43 @@
     if (index < 0) {
       focusRecord = null
       focusInfo = null
-      crossMax = recolorLayer(flowLayer, crossLayer, flowChain, lastFlowMax)
+      crossMax = recolorLayer(flowChain, lastFlowMax)
       return
     }
-    const paths = flowLayer.selectAll('path')
     const mine = f => f.e === index
     // Les épaisseurs restent exactement celles de la flowmap (rien n'est élargi) : les autres flux gardent leurs couleurs,
     // seulement très atténuées, et le flux choisi garde les siennes en pleine opacité
-    paths
-      .attr('stroke', f => flowStroke(f, lastFlowMax))
-      .attr('stroke-opacity', f => mine(f) ? 0.95 : 0.1)
-      .attr('stroke-width', f => f.weight)
-    paths.sort((a, b) => (mine(a) ? 1 : 0) - (mine(b) ? 1 : 0) || a.t - b.t)
+    flowStyle = {
+      stroke: f => flowStroke(f, lastFlowMax),
+      opacity: f => (mine(f) ? 0.95 : 0.1),
+      order: (a, b) => (mine(a) ? 1 : 0) - (mine(b) ? 1 : 0) || a.t - b.t,
+    }
+    paintFlows()
 
     // Croisements du flowmap choisi avec tous les autres
     const { profiles } = crossingEdges(flowChain)
     const pieces = []
-    for (const f of paths.data()) {
+    for (const f of flowData) {
       if (!mine(f)) continue
       const hits = profiles.get(edgeKey(f.e, f.points[0].parentId, f.points[0].childId))
       if (!hits) continue
-      for (const [n, runs] of overlapRuns(hits, flowLengthPx(f), 8)) pieces.push({ f, n, dash: dashFor(runs) })
+      for (const [n, runs] of overlapRuns(hits, flowLengthPx(f), 8)) pieces.push({ f, n, runs })
     }
     const max = d3.max(pieces, p => p.n) || 0
-    pieces.sort((a, b) => a.n - b.n)
-    const line = d3.line().curve(d3.curveBasis)
-    crossLayer.selectAll('path').remove()
-    crossLayer.selectAll('path')
-      .data(pieces)
-      .join('path')
-      .attr('d', p => line(p.f.points.map(q => q.point)))
-      .attr('pathLength', 1000)
-      .attr('fill', 'none')
-      .attr('stroke', p => overlapColor(p.n, Math.max(max, 3)))
-      .attr('stroke-width', p => p.f.weight)
-      .attr('stroke-dasharray', p => p.dash)
-      .attr('stroke-opacity', 1)
+    // niveaux croissants (les plus forts par-dessus), puis par épaisseur : chaque groupe est tracé en un seul trait
+    pieces.sort((a, b) => a.n - b.n || widthKey(a.f.weight) - widthKey(b.f.weight))
+    crossPieces = pieces.map(p => ({ ...p, color: overlapColor(p.n, Math.max(max, 3)), opacity: 1 }))
+    paintCross()
     crossMax = max
     const e = flowChain[index]
     focusInfo = { date: e.date, species: e.species, crossings: pieces.length }
   }
 
   function recolorFlows() {
-    if (!flowLayer) return
+    if (!flowCtx) return
     if (highlightMode && focusRecord) { applyFocus(); return }
     focusInfo = null
-    crossMax = recolorLayer(flowLayer, crossLayer, flowChain, lastFlowMax)
+    crossMax = recolorLayer(flowChain, lastFlowMax)
   }
 
   // Heatmap des croisements : densité des points d'intersection (en pixels écran, recalculée à la fin du zoom),
@@ -1105,14 +1166,31 @@
   const HEAT_BANDWIDTH = 16
   const HEAT_LEVELS = [0.02, 0.05, 0.09, 0.14, 0.2, 0.27, 0.35, 0.44, 0.54, 0.64, 0.74, 0.84, 0.92]
 
+  // Position projetée (avant zoom) de chaque croisement, calculée une fois : la projection ne change pas
+  function projectedPoints(P) {
+    if (!P.mx) {
+      P.mx = new Array(P.n); P.my = new Array(P.n)
+      for (let i = 0; i < P.n; i++) { const [x, y] = projection([P.lon[i], P.lat[i]]); P.mx[i] = x; P.my[i] = y }
+    }
+    return P
+  }
+
   function drawCrossHeat(current, vb, chain = flowChain, target = heatG) {
-    const pts = crossingEdges(chain).points.map(p => {
-      const [x, y] = current.apply(projection([p.lon, p.lat]))
-      return { x: x - vb.x0, y: y - vb.y0, w: p.w }
-    })
+    const P = projectedPoints(crossingEdges(chain).points)
+    // Coordonnées écran dans des tableaux ; les points bien au-delà du cadre n'influent pas sur la densité (on les saute)
+    const X = [], Y = [], W = [], pts = []
+    const MARGIN = 200
+    const vw = vb.x1 - vb.x0, vh = vb.y1 - vb.y0
+    for (let i = 0; i < P.n; i++) {
+      // current.apply sans allocation : la projection (fixe) est déjà calculée
+      const px = P.mx[i] * current.k + current.x - vb.x0, py = P.my[i] * current.k + current.y - vb.y0
+      if (px < -MARGIN || px > vw + MARGIN || py < -MARGIN || py > vh + MARGIN) continue
+      pts.push(X.length)
+      X.push(px); Y.push(py); W.push(P.w[i])
+    }
     if (pts.length === 0) return
     const density = d3.contourDensity()
-      .x(d => d.x).y(d => d.y).weight(d => d.w)
+      .x(i => X[i]).y(i => Y[i]).weight(i => W[i])
       .size([vb.x1 - vb.x0, vb.y1 - vb.y0]).cellSize(2).bandwidth(HEAT_BANDWIDTH)
     const peak = d3.max(density.thresholds(40)(pts), c => c.value) || 1
     const contours = density.thresholds(HEAT_LEVELS.map(f => f * peak))(pts)
@@ -1121,7 +1199,7 @@
       .join('path')
       .attr('d', d3.geoPath())
       .attr('fill', (c, i) => crossingHeatColor((i + 1) / contours.length))
-      .attr('fill-opacity', 0.75)
+      .attr('fill-opacity', HEAT_FILL_OPACITY)
   }
 
   function drawArrivalShapes(current, vb, chain = flowChain, target = arrivalG) {
@@ -1210,15 +1288,16 @@
     drawArrivals()
     // Même échelle, même taille, mêmes flowmaps qu'au dernier dessin complet : les flux n'ont pas changé, ils ont
     // seulement été déplacés (moveFlowmap les suit), inutile de tout réécrire
-    const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${graphVersion}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
-    if (sig !== '' && sig === lastRenderSig && !flowLayer.selectAll('path').empty()) {
+    const merged = mergeFlows && flowChain.length > 1
+    const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${graphVersion}|${merged ? `M${flowRadius}/${flowWindow}` : ''}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
+    if (sig !== '' && sig === lastRenderSig && flowData.length > 0) {
       flowBusy = false
       return
     }
     lastRenderSig = ''
     if (flowChain.length === 0) {
-      flowLayer.selectAll('path').remove()
-      crossLayer.selectAll('path').remove()
+      clearFlows()
+      clearCross()
       crossMax = 0
       return
     }
@@ -1227,12 +1306,29 @@
 
     // Chaque flowmap est calculé à part (ses nœuds en pixels écran), puis tous sont dessinés ensemble
     const current = transform
-    const chain = [...flowChain]
+    let chain = [...flowChain]
+    let mergeFailed = false
+    if (merged) {
+      // Un seul graphe calculé par le pipeline pour toute la sélection (le serveur le garde : la 2e fois est immédiate)
+      flowBusy = true
+      flowNotice = 'Computing the merged flowmap…'
+      try {
+        const entry = await fetchMerged(chain, myRequest)
+        if (!entry) return
+        chain = [entry]
+        flowNotice = ''
+      } catch (e) {
+        if (myRequest !== flowRequest) return
+        mergeFailed = true
+        flowNotice = `Merge failed: ${e.message}`
+        flowBusy = false
+      }
+    }
     // Le temps max est celui des nœuds : les derniers nœuds n'ont pas de flux sortant
     const maxTime = d3.max(chain, e => e.offset + (d3.max(e.graph.nodes, n => n.time) || 0)) || 1
     flowMaxTime = Math.round(maxTime)
     // Premier affichage de beaucoup de flowmaps : on dessine au fur et à mesure du calcul
-    const progressive = chain.length > 10 && flowLayer.selectAll('path').empty()
+    const progressive = false // un rendu partiel refaisait tout le dessin à chaque fois (coût quadratique) : on dessine une seule fois
     const finished = []
     // Les flux de chaque flowmap ne dépendent que de la vue (zoom et position) : tant qu'elle ne change pas, on garde
     // le résultat de chaque flowmap et on ne calcule que ceux qu'on n'a pas déjà (alterner entre des choix qui se
@@ -1255,13 +1351,13 @@
         flows = await computeFlowMap(nodes, FLOW_WIDTH)
         adjustControlPointDistance(flows, 1)
         // Si la vue a changé pendant le calcul, ce résultat ne correspond plus à elle : on ne le garde pas
-        if (flowCacheView !== viewKey) return flows.map(f => ({ ...f, t: entry.offset + f.time, e: index }))
+        if (flowCacheView !== viewKey) return flows.map(f => ({ ...f, t: entry.offset + f.time, t2: endTime(entry, f), e: index }))
       }
       flowCache.set(`${graphVersion}|${entry.record}`, { flows, x: current.x, y: current.y })
       if (flowCache.size > MAX_CACHED_FLOWMAPS) flowCache.delete(flowCache.keys().next().value)
       // Temps depuis la première observation (décalage du flowmap + son propre temps) : propre au choix affiché,
       // donc posé sur des copies, jamais sur les flux mémorisés
-      const copies = flows.map(f => ({ ...f, t: entry.offset + f.time, e: index }))
+      const copies = flows.map(f => ({ ...f, t: entry.offset + f.time, t2: endTime(entry, f), e: index }))
       finished.push(copies)
       return copies
     }
@@ -1281,7 +1377,8 @@
       if (progressive && myRequest === flowRequest && i + FLOW_BATCH < chain.length && performance.now() - lastRenderEnd > Math.max(400, 2 * renderCost)) {
         flowTransform = current
         const t = performance.now()
-        renderFlows(finished.flat(), maxTime, false)
+        await renderFlows(finished.flat(), maxTime, false)
+        if (myRequest !== flowRequest) return
         lastRenderEnd = performance.now()
         renderCost = lastRenderEnd - t
       }
@@ -1289,8 +1386,9 @@
     if (myRequest !== flowRequest) return
     flowBusy = false
     flowTransform = current
-    renderFlows(all.flat(), maxTime)
-    lastRenderSig = sig
+    const drawn = await renderFlows(all.flat(), maxTime)
+    if (!drawn || myRequest !== flowRequest) return
+    if (!mergeFailed) lastRenderSig = sig
   }
 
   // ---- Comparaison : flowmaps de chaque côté de la barre ----
@@ -1443,21 +1541,275 @@
     }
   }
 
-  function renderFlows(flows, maxTime, final = true) {
+  // Les flux sont dessinés sur un CANVAS (et non en dizaines de milliers d'éléments SVG) : plus léger en mémoire, et bien plus
+  // rapide dans Safari. `flowData` garde les flux calculés (aux coordonnées de la vue `flowTransform`) ; on les redessine
+  // à n'importe quelle vue (déplacement : simple décalage, zoom : mise à l'échelle en attendant le recalcul).
+  let flowData = []
+  let flowStyle = null // { stroke(f), opacity(f), order } ; null = aspect normal
+  let flowCanvasEl = $state()
+  let flowCtx = null
+  let flowPaintToken = 0
+  let flowPaintedAt = d3.zoomIdentity
+  // Tronçons de croisement (pointillés colorés par-dessus les flux), eux aussi sur canvas : { f, n, dash, color, opacity }
+  let crossPieces = []
+  let crossCanvasEl = $state()
+  let crossCtx = null
+  let crossPaintToken = 0
+  let crossPaintedAt = d3.zoomIdentity
+  const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0))
+  const defaultFlowStyle = () => ({ stroke: f => flowStroke(f, lastFlowMax), end: f => flowEnd(f, lastFlowMax), opacity: () => (sideTint ? 0.7 : 0.8), order: null })
+
+  // Les flux sont aux coordonnées de flowTransform : u' = kk·u + (x, y) pour passer à la vue courante
+  function applyFlowView(c) {
+    const kk = transform.k / flowTransform.k
+    const x = transform.x - flowTransform.x * kk
+    const y = transform.y - flowTransform.y * kk
+    c.setTransform(ratio * scale * kk, 0, 0, ratio * scale * kk, ratio * (offX + scale * x), ratio * (offY + scale * y))
+  }
+
+  // Épaisseurs regroupées par quart d'octave (erreur < 9 %) : les épaisseurs vont de 0,01 à plus de 10
+  const widthKey = w => Math.round(Math.log2(Math.max(w, 1e-6)) * 4)
+  const widthOf = key => Math.pow(2, key / 4)
+
+  function clearCross() {
+    crossPieces = []
+    crossPaintToken++
+    if (crossCtx && crossCanvasEl) {
+      crossCtx.setTransform(1, 0, 0, 1, 0, 0)
+      crossCtx.clearRect(0, 0, crossCanvasEl.width, crossCanvasEl.height)
+    }
+  }
+
+  async function paintCross(sliced = true) {
+    if (!crossCanvasEl || !crossCtx) return true
+    pending++
+    try { return await paintCrossNow(sliced) } finally { pending-- }
+  }
+
+  async function paintCrossNow(sliced) {
+    const token = ++crossPaintToken
+    crossPaintedAt = transform
+    crossCanvasEl.style.transform = ''
+    const c = crossCtx
+    c.setTransform(1, 0, 0, 1, 0, 0)
+    c.clearRect(0, 0, crossCanvasEl.width, crossCanvasEl.height)
+    if (crossPieces.length === 0) return true
+    applyFlowView(c)
+    // Les tronçons de même niveau et de même épaisseur forment UN chemin (un seul trait) : des centaines de milliers de
+    // traits séparés seraient très lents. Les niveaux les plus forts sont dessinés en dernier (par-dessus).
+    const BATCH = 3000
+    let sliceStart = performance.now()
+    let i = 0
+    while (i < crossPieces.length) {
+      const first = crossPieces[i]
+      c.beginPath()
+      let count = 0
+      const key = widthKey(first.f.weight)
+      while (i < crossPieces.length && count < BATCH && crossPieces[i].color === first.color && crossPieces[i].opacity === first.opacity &&
+             widthKey(crossPieces[i].f.weight) === key) {
+        const p = crossPieces[i]
+        const S = curveSamples(p.f)
+        // Le motif pointillé d'origine (voir dashFor) colorie tout le flux SAUF les zones de croisement : on garde ce rendu
+        let from = 0
+        for (const [a, b] of p.runs) {
+          if (a > from) addRun(c, S, from, a)
+          from = b
+        }
+        if (from < 1) addRun(c, S, from, 1)
+        i++; count++
+      }
+      c.strokeStyle = first.color
+      c.lineWidth = widthOf(key)
+      c.lineJoin = 'round'
+      c.globalAlpha = first.opacity
+      c.stroke()
+      if (sliced && performance.now() - sliceStart > 12) {
+        await nextTurn()
+        if (token !== crossPaintToken) return false
+        sliceStart = performance.now()
+      }
+    }
+    c.globalAlpha = 1
+    return token === crossPaintToken
+  }
+
+  function clearFlows() {
+    flowData = []
+    flowPaintToken++
+    if (flowCtx && flowCanvasEl) {
+      flowCtx.setTransform(1, 0, 0, 1, 0, 0)
+      flowCtx.clearRect(0, 0, flowCanvasEl.width, flowCanvasEl.height)
+    }
+  }
+
+  // Dessine (ou redessine) les flux à la vue courante, par tranches de ~12 ms pour ne pas figer la page. Rend false si un
+  // dessin plus récent a pris le relais.
+  async function paintFlows(sliced = true) {
+    if (!flowCanvasEl || !flowCtx) return true
+    pending++ // l'indicateur « Loading » (et le blocage de l'export) couvrent aussi le dessin
+    try { return await paintFlowsNow(sliced) } finally { pending-- }
+  }
+
+  async function paintFlowsNow(sliced) {
+    const token = ++flowPaintToken
+    flowPaintedAt = transform
+    flowCanvasEl.style.transform = ''
+    const c = flowCtx
+    c.setTransform(1, 0, 0, 1, 0, 0)
+    c.clearRect(0, 0, flowCanvasEl.width, flowCanvasEl.height)
+    if (flowData.length === 0) return true
+    applyFlowView(c)
+    const style = flowStyle ?? defaultFlowStyle()
+    const list = style.order ? [...flowData].sort(style.order) : flowData
+    const line = d3.line().curve(d3.curveBasis).context(c)
+    let sliceStart = performance.now()
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i]
+      c.beginPath()
+      line(f.points.map(p => p.point))
+      const last = style.end ? style.end(f) : null
+      if (last) {
+        // Un seul dégradé de couleur le long du flux, de la couleur du temps de départ à celle du temps d'arrivée
+        const a = f.points[0].point
+        const z = f.points[f.points.length - 1].point
+        const g = c.createLinearGradient(a[0], a[1], z[0], z[1])
+        g.addColorStop(0, style.stroke(f))
+        g.addColorStop(1, last)
+        c.strokeStyle = g
+      } else c.strokeStyle = style.stroke(f)
+      c.lineWidth = f.weight > 0 ? f.weight : 1e-6 // un canvas ignore une épaisseur nulle (il garderait la précédente)
+      c.globalAlpha = style.opacity(f)
+      c.stroke()
+      if (sliced && performance.now() - sliceStart > 12) {
+        await nextTurn()
+        if (token !== flowPaintToken) return false
+        sliceStart = performance.now()
+      }
+    }
+    c.globalAlpha = 1
+    return token === flowPaintToken
+  }
+
+  // Les flux calculés remplacent les précédents
+  async function renderFlows(flows, maxTime, final = true) {
     lastFlowMax = maxTime
-    const line = d3.line().curve(d3.curveBasis)
     flows.sort((a, b) => a.t - b.t)
-    flowLayer.attr('transform', null)
-    crossLayer.attr('transform', null)
-    flowLayer.selectAll('path')
-      .data(flows)
-      .join('path')
-      .attr('d', f => line(f.points.map(p => p.point)))
-      .attr('fill', 'none')
-      .attr('stroke', f => flowStroke(f, maxTime))
-      .attr('stroke-width', f => f.weight)
-      .attr('stroke-opacity', sideTint ? 0.7 : 0.8)
+    flowData = flows
+    flowStyle = null
+    clearCross() // les tronçons de croisement sont recalculés (recolorFlows) pour les nouveaux flux
+    const done = await paintFlows(true)
+    if (!done) return false
     if (final && (showCrossings || (highlightMode && focusRecord))) recolorFlows()
+    return true
+  }
+
+  // Export : les flux en éléments SVG, aux coordonnées de la vue courante (même aspect qu'à l'écran)
+  function flowsToSvg() {
+    if (flowData.length === 0) return ''
+    const style = flowStyle ?? defaultFlowStyle()
+    const list = style.order ? [...flowData].sort(style.order) : flowData
+    const line = d3.line().curve(d3.curveBasis)
+    const kk = transform.k / flowTransform.k
+    const x = transform.x - flowTransform.x * kk
+    const y = transform.y - flowTransform.y * kk
+    const paths = list.map(f => `<path d="${line(f.points.map(p => p.point))}" fill="none" stroke="${style.stroke(f)}" stroke-width="${f.weight}" stroke-opacity="${style.opacity(f)}"/>`)
+    return `<g transform="translate(${x}, ${y}) scale(${kk})">${paths.join('')}</g>`
+  }
+
+  function crossToSvg() {
+    if (crossPieces.length === 0) return ''
+    const line = d3.line().curve(d3.curveBasis)
+    const kk = transform.k / flowTransform.k
+    const x = transform.x - flowTransform.x * kk
+    const y = transform.y - flowTransform.y * kk
+    const paths = crossPieces.map(p => `<path d="${line(p.f.points.map(q => q.point))}" pathLength="1000" fill="none" stroke="${p.color}" stroke-width="${p.f.weight}" stroke-dasharray="${dashText(dashFor(p.runs))}" stroke-opacity="${p.opacity}"/>`)
+    return `<g transform="translate(${x}, ${y}) scale(${kk})">${paths.join('')}</g>`
+  }
+
+  // Flowmap fusionné : le serveur lance le pipeline (long la première fois) ; on interroge son avancement jusqu'au résultat
+  // Temps d'arrivée d'un flux (nœud d'arrivée) : seulement pour le flowmap fusionné, dont les flux sont dessinés en dégradé
+  const endTime = (entry, f) => entry.times ? entry.offset + (entry.times.get(String(f.points[0].childId)) ?? f.time) : undefined
+  const MERGED_THICKEST = 2
+  const mergedMemo = new Map() // clé du serveur -> graphe brut
+  async function fetchMerged(chain, request) {
+    const records = chain.map(e => e.record)
+    const post = await fetch(`${API}/flowmap-merge`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, version: graphVersion, radius: flowRadius, window: flowWindow })
+    })
+    if (!post.ok) throw new Error((await post.json().catch(() => ({}))).detail || `server error ${post.status}`)
+    const { key } = await post.json()
+    let raw = mergedMemo.get(key)
+    if (!raw) {
+      for (;;) {
+        const status = await (await fetch(`${API}/flowmap-merge/${key}`)).json()
+        if (request !== flowRequest) return null
+        if (status.status === 'done') break
+        if (status.status === 'error') throw new Error(status.message || 'computation failed')
+        await new Promise(r => setTimeout(r, 2000))
+      }
+      raw = await (await fetch(`${API}/flowmap-merge/${key}/graph`)).json()
+      mergedMemo.set(key, raw)
+      if (mergedMemo.size > 3) mergedMemo.delete(mergedMemo.keys().next().value)
+    }
+    return scaleMerged(raw, key, chain)
+  }
+
+  // Les poids du graphe fusionné sont des parts de TOUTES les trajectoires (très petites quand la sélection est grosse) :
+  // on les ramène pour que le flux le plus épais ait la largeur de MERGED_THICKEST flowmaps seuls.
+  // Rattachement aux stations (comme alignStart pour un flowmap seul) : chaque départ du graphe fusionné est ramené sur
+  // la station des observations qui en partent (moyenne de leurs décalages), et ce décalage est transmis aux nœuds
+  // suivants (moyenne des parents, pondérée par les trajectoires) en s'estompant avec le temps (nul après FLOW_FADE_DAYS).
+  function alignMerged(raw, chain) {
+    const starts = chain
+      .map(e => ({ s: e.graph.nodes.find(n => n.role === 'start'), a: e.anchor }))
+      .filter(x => x.s && x.a)
+    const offset = new Map() // id du nœud -> [dLat, dLon]
+    for (const n of raw.nodes) {
+      if (n.role !== 'start') continue
+      let near = starts.filter(x => Math.abs(x.s.lat - n.lat) < 1e-4 && Math.abs(x.s.lon - n.lon) < 1e-4)
+      if (near.length === 0) near = starts.filter(x => Math.abs(x.s.lat - n.lat) < 0.2 && Math.abs(x.s.lon - n.lon) < 0.2)
+      if (near.length === 0) { offset.set(n.id, [0, 0]); continue }
+      offset.set(n.id, [d3.mean(near, x => x.a.lat - x.s.lat), d3.mean(near, x => x.a.lon - x.s.lon)])
+    }
+    const parents = new Map()
+    for (const e of raw.edges) {
+      if (!parents.has(e.target)) parents.set(e.target, [])
+      parents.get(e.target).push(e)
+    }
+    for (const n of [...raw.nodes].sort((a, b) => a.time - b.time)) {
+      if (offset.has(n.id)) continue
+      let total = 0, dLat = 0, dLon = 0
+      for (const e of parents.get(n.id) ?? []) {
+        const o = offset.get(e.source)
+        if (!o) continue
+        total += e.trajectories
+        dLat += o[0] * e.trajectories
+        dLon += o[1] * e.trajectories
+      }
+      offset.set(n.id, total > 0 ? [dLat / total, dLon / total] : [0, 0])
+    }
+    return n => {
+      const [dLat, dLon] = offset.get(n.id) ?? [0, 0]
+      const share = Math.max(0, 1 - n.time / FLOW_FADE_DAYS)
+      return { lat: n.lat + dLat * share, lon: n.lon + dLon * share }
+    }
+  }
+
+  function scaleMerged(raw, key, chain) {
+    const place = alignMerged(raw, chain)
+    const top = Math.max(1, ...raw.edges.map(e => e.trajectories))
+    const scale = MERGED_THICKEST / top
+    const inSum = new Map()
+    const outSum = new Map()
+    for (const e of raw.edges) {
+      inSum.set(e.target, (inSum.get(e.target) ?? 0) + e.trajectories)
+      outSum.set(e.source, (outSum.get(e.source) ?? 0) + e.trajectories)
+    }
+    const nodes = raw.nodes.map(n => ({ ...n, ...place(n), weight: Math.max(inSum.get(n.id) ?? 0, outSum.get(n.id) ?? 0) * scale }))
+    return {
+      record: `merged-${key}`, anchor: null, offset: 0, times: new Map(nodes.map(n => [String(n.id), n.time])),
+      graph: { ...raw, nodes, edges: raw.edges.map(e => ({ ...e, weight: e.trajectories * scale })) }
+    }
   }
 
   function alignStart(nodes, anchor) {
@@ -1474,11 +1826,6 @@
 
   // Pendant un zoom, on déplace les flux déjà calculés (ils seront recalculés à la fin)
   function moveFlowmap() {
-    const k = transform.k / flowTransform.k
-    const x = transform.x - flowTransform.x * k
-    const y = transform.y - flowTransform.y * k
-    flowLayer.attr('transform', `translate(${x}, ${y}) scale(${k})`)
-    crossLayer.attr('transform', `translate(${x}, ${y}) scale(${k})`)
     if (sideLayerA) {
       const ks = transform.k / sideFlowTransform.k
       const move = `translate(${transform.x - sideFlowTransform.x * ks}, ${transform.y - sideFlowTransform.y * ks}) scale(${ks})`
@@ -1488,9 +1835,11 @@
     const ka = transform.k / arrivalTransform.k
     const densityMove = `translate(${transform.x - arrivalTransform.x * ka}, ${transform.y - arrivalTransform.y * ka}) scale(${ka}) translate(${arrivalOrigin.x0}, ${arrivalOrigin.y0})`
     arrivalLayer.attr('transform', densityMove)
+    heatLayer.attr('transform', densityMove)
   }
 
   let svgEl = $state()
+  let analysisSvgEl = $state()
   let canvasEl = $state()
   let tip = $state(null)
   let quadtree = null
@@ -1565,11 +1914,12 @@
   function crossPeak(points, near) {
     const key = (cx, cy) => (cx + 200000) * 400000 + (cy + 200000)
     const cells = new Map()
-    for (const p of points) {
-      const [x, y] = toScreen(p)
+    projectedPoints(points)
+    for (let i = 0; i < points.n; i++) {
+      const x = transform.x + points.mx[i] * transform.k, y = transform.y + points.my[i] * transform.k
       if (near && Math.hypot(x - near.x, y - near.y) > near.r + CROSS_CELL_PX * 2) continue
       const k = key(Math.floor(x / CROSS_CELL_PX), Math.floor(y / CROSS_CELL_PX))
-      cells.set(k, (cells.get(k) ?? 0) + p.w)
+      cells.set(k, (cells.get(k) ?? 0) + points.w[i])
     }
     let best = null
     let bestSum = 0
@@ -1609,11 +1959,16 @@
     const [lon1, lat1] = projection.invert(transform.invert([peak.x + CROSS_ZONE_PX, peak.y]))
     const kmBetween = (aLon, aLat, bLon, bLat) => Math.hypot((bLon - aLon) * Math.cos(((aLat + bLat) / 2) * Math.PI / 180), bLat - aLat) * 111.2
     const radiusKm = kmBetween(lon0, lat0, lon1, lat1)
-    const inside = (lon, lat) => points.filter(p => kmBetween(lon, lat, p.lon, p.lat) <= radiusKm)
+    // Indices des croisements à moins de radiusKm du point
+    const inside = (lon, lat) => {
+      const out = []
+      for (let i = 0; i < points.n; i++) if (kmBetween(lon, lat, points.lon[i], points.lat[i]) <= radiusKm) out.push(i)
+      return out
+    }
     let members = inside(lon0, lat0)
     // Centre : moyenne des croisements de la zone, pondérée
     let sw = 0, sLon = 0, sLat = 0
-    for (const p of members) { sw += p.w; sLon += p.w * p.lon; sLat += p.w * p.lat }
+    for (const i of members) { const w = points.w[i]; sw += w; sLon += w * points.lon[i]; sLat += w * points.lat[i] }
     const lon = sw > 0 ? sLon / sw : lon0
     const lat = sw > 0 ? sLat / sw : lat0
     members = inside(lon, lat)
@@ -1629,10 +1984,11 @@
       it.n++; it.days += days * w; it.w += w
       if (ms !== null) { it.ms += ms * w; it.dated += w; dMin = Math.min(dMin, ms); dMax = Math.max(dMax, ms); dSum += ms * w; dW += w }
     }
-    for (const p of members) {
-      weight += p.w
-      add(p.ia, p.ta, p.w)
-      add(p.ib, p.tb, p.w)
+    for (const i of members) {
+      const w = points.w[i]
+      weight += w
+      add(points.ia[i], points.ta[i], w)
+      add(points.ib[i], points.tb[i], w)
     }
     const items = [...per.entries()].map(([idx, it]) => ({
       record: chain[idx].record,
@@ -1730,6 +2086,7 @@
   let arrivalLayer
   let arrivalG
   let heatG
+  let heatLayer // heatmap des croisements : au-dessus des flux (calque à part)
   let lastFlowMax = 1
   let neighborLayer
   let ctx
@@ -1757,12 +2114,14 @@
   // Zone réellement visible du canvas, dans le repère de la carte (déborde de [0, width] x [0, height]
   // quand le cadre n'a pas les mêmes proportions qu'au chargement)
   function visibleBox() {
+    if (!canvasEl) return { x0: 0, y0: 0, x1: width, y1: height } // carte démontée
     const x0 = -offX / scale
     const y0 = -offY / scale
     return { x0, y0, x1: x0 + canvasEl.width / ratio / scale, y1: y0 + canvasEl.height / ratio / scale }
   }
 
   function resize() {
+    if (!svgEl || !canvasEl || !bgEl) return
     const rect = svgEl.getBoundingClientRect()
     if (rect.width === 0 || rect.height === 0) return
     scale = Math.min(rect.width / width, rect.height / height)
@@ -1772,12 +2131,57 @@
     // La densité de pixels peut changer après le chargement (zoom du navigateur, autre écran) :
     // on la relit à chaque redimensionnement pour que les canvas restent nets
     ratio = window.devicePixelRatio || 1
-    canvasEl.width = Math.round(rect.width * ratio)
-    canvasEl.height = Math.round(rect.height * ratio)
-    bgEl.width = Math.round(rect.width * ratio)
-    bgEl.height = Math.round(rect.height * ratio)
+    // Changer la taille d'un canvas l'efface : on ne le touche que si elle change vraiment
+    const w = Math.round(rect.width * ratio)
+    const h = Math.round(rect.height * ratio)
+    const flowsLost = !!flowCanvasEl && (flowCanvasEl.width !== w || flowCanvasEl.height !== h)
+    for (const c of [flowCanvasEl, crossCanvasEl, canvasEl, bgEl]) {
+      if (c && (c.width !== w || c.height !== h)) { c.width = w; c.height = h }
+    }
     drawBackground()
     drawPoints()
+    // Les flux sont des pixels (pas des éléments) : un canvas redimensionné est vide, on les redessine (sans recalcul)
+    if (flowsLost && flowData.length > 0) paintFlows(true)
+    if (flowsLost && crossPieces.length > 0) paintCross(true)
+  }
+
+  // Pendant un zoom ou un déplacement, les deux canvas (fond de carte, stations) ne sont pas redessinés à chaque mouvement de
+  // souris (coûteux, surtout dans Safari) : on les déplace en CSS depuis la vue où ils ont été dessinés, et on les redessine
+  // nettement toutes les ~100 ms et à la fin du geste.
+  let bgDrawnAt = d3.zoomIdentity
+  let pointsDrawnAt = d3.zoomIdentity
+  let settleTimer = 0
+
+  function cssFrom(drawn) {
+    const k = transform.k / drawn.k
+    const x = transform.x - drawn.x * k
+    const y = transform.y - drawn.y * k
+    if (k === 1 && x === 0 && y === 0) return ''
+    return `translate(${offX * (1 - k) + scale * x}px, ${offY * (1 - k) + scale * y}px) scale(${k})`
+  }
+
+  function shiftCanvases() {
+    if (bgEl) bgEl.style.transform = cssFrom(bgDrawnAt)
+    if (canvasEl) canvasEl.style.transform = cssFrom(pointsDrawnAt)
+    if (flowCanvasEl) flowCanvasEl.style.transform = cssFrom(flowPaintedAt)
+    if (crossCanvasEl) crossCanvasEl.style.transform = cssFrom(crossPaintedAt)
+    if (!settleTimer) settleTimer = setTimeout(settleCanvases, 100)
+  }
+
+  // Fond et stations : redessinés nets toutes les ~100 ms pendant un geste, et à la fin
+  function settleCanvases() {
+    clearTimeout(settleTimer)
+    settleTimer = 0
+    drawBackground()
+    drawPoints()
+  }
+
+  // Fin d'un geste : en plus, les flux sont redessinés nets à la nouvelle position. Un simple déplacement ne demande aucun
+  // recalcul (même échelle) ; un zoom change l'échelle : les flux sont alors recalculés et redessinés par drawFlowmap.
+  function settleAll() {
+    settleCanvases()
+    if (flowData.length > 0 && transform.k === flowTransform.k) paintFlows(true)
+    if (crossPieces.length > 0 && transform.k === flowTransform.k) paintCross(true)
   }
 
   function drawBackground() {
@@ -1785,6 +2189,9 @@
     bgDrawing = true
     requestAnimationFrame(() => {
       bgDrawing = false
+      if (!bgEl || !bgCtx) return // carte démontée avant ce dessin différé
+      bgDrawnAt = transform
+      bgEl.style.transform = ''
       const k = transform.k
       const unit = scale * k // une unité du tracé = `unit` pixels écran
       bgCtx.setTransform(1, 0, 0, 1, 0, 0)
@@ -1878,15 +2285,11 @@
     // Densité des arrivées : sous les flux, avec la même technique (calcul en pixels, déplacée pendant le zoom)
     arrivalLayer = svg.append('g')
       .attr('pointer-events', 'none')
-    heatG = arrivalLayer.append('g')
+    // La heatmap des croisements est une analyse à lire PAR-DESSUS les flux : calque SVG à part, au-dessus du canvas des flux
+    const analysisSvg = d3.select(analysisSvgEl).attr('viewBox', `0 0 ${width} ${height}`)
+    heatLayer = analysisSvg.append('g').attr('pointer-events', 'none')
+    heatG = heatLayer.append('g')
     arrivalG = arrivalLayer.append('g')
-
-    flowLayer = svg.append('g')
-      .attr('pointer-events', 'none')
-
-    // Chevauchements : par-dessus les flux, déplacés comme eux pendant le zoom
-    crossLayer = svg.append('g')
-      .attr('pointer-events', 'none')
 
     // Superposition : une couche de flux par choix (le groupe extérieur porte le mélange, l'intérieur se déplace avec le zoom)
     const defs = svg.append('defs')
@@ -1898,13 +2301,15 @@
     sideLayerB = outerB.append('g')
 
 
-    lassoLayer = svg.append('path')
+    lassoLayer = analysisSvg.append('path') // pas dans le calque des flux : celui-ci est déplacé par CSS pendant un zoom
       .attr('fill', 'rgba(214, 39, 40, 0.08)')
       .attr('stroke', FLOWMAP_STROKE)
       .attr('stroke-dasharray', '5 4')
       .attr('pointer-events', 'none')
 
     ctx = canvasEl.getContext('2d')
+    flowCtx = flowCanvasEl.getContext('2d')
+    crossCtx = crossCanvasEl.getContext('2d')
 
     zoom = d3.zoom()
       .filter(event => !((event.shiftKey || lassoMode) && showFlowmaps && !neighborMode && !compare && event.type !== 'wheel') && (!event.ctrlKey || event.type === 'wheel') && !event.button)
@@ -1917,10 +2322,10 @@
         zoomed = transform.k !== 1 || transform.x !== 0 || transform.y !== 0
         if (!applyingSync) onzoomed?.({ k: transform.k, x: transform.x, y: transform.y })
         moveFlowmap()
-        drawBackground()
-        drawPoints()
+        shiftCanvases()
       })
       .on('end', () => {
+        settleAll() // fin du geste : fond, stations et flux nets
         // Carte qui suit l'autre (côte à côte) : l'autre envoie un geste par mouvement de souris, on attend la fin
         clearTimeout(endTimer)
         if (applyingSync) endTimer = setTimeout(afterMove, 200)
@@ -1973,6 +2378,9 @@
     drawing = true
     requestAnimationFrame(() => {
       drawing = false
+      if (!canvasEl || !ctx) return // carte démontée avant ce dessin différé
+      pointsDrawnAt = transform
+      canvasEl.style.transform = ''
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.clearRect(0, 0, canvasEl.width, canvasEl.height)
       if (switching) return // passage à un autre choix en cours : rien n'est dessiné
@@ -2187,6 +2595,7 @@
     const center = focus
     const active = neighborMode && center !== null
 
+    if (![...topLeft, ...bottomRight].every(Number.isFinite)) return // projection dégénérée (carte de taille nulle)
     let newView
     if (active) {
       newView = { center_lat: center.lat, center_lon: center.lon, radius }
@@ -2204,6 +2613,7 @@
     const my = (vb.y1 - vb.y0) / 2
     const loadTopLeft = projection.invert(transform.invert([vb.x0 - mx, vb.y0 - my]))
     const loadBottomRight = projection.invert(transform.invert([vb.x1 + mx, vb.y1 + my]))
+    if (![...loadTopLeft, ...loadBottomRight].every(Number.isFinite)) return
     const stationsUrl = `${API}/stations?ranges=${ranges}&species=${species}&res=${getResolution()}`
       + `&lat_max=${loadTopLeft[1]}&lon_min=${loadTopLeft[0]}`
       + `&lat_min=${loadBottomRight[1]}&lon_max=${loadBottomRight[0]}`
@@ -2396,7 +2806,17 @@
   $effect(() => {
     highlightMode
     if (!highlightMode && focusRecord) focusRecord = null
-    if (flowLayer) untrack(() => { recolorFlows(); drawPoints() })
+    if (flowCtx) untrack(() => { recolorFlows(); drawPoints() })
+  })
+
+  // Fusion en un seul flowmap activée ou désactivée : on recalcule les flux
+  $effect(() => {
+    mergeFlows
+    // Le regroupement dépend du rayon et de la fenêtre : on attend que le curseur se stabilise avant de recalculer
+    if (mergeFlows) { flowRadius; flowWindow }
+    if (!flowCtx || untrack(() => flowChain.length < 2)) return
+    const t = setTimeout(() => untrack(() => drawFlowmap()), 600)
+    return () => clearTimeout(t)
   })
 
   // Couleur des flux : couleur unique, croisements ou temps (on recolore sans recalculer)
@@ -2404,7 +2824,7 @@
     monoFlows
     showCrossings
     crossMin
-    if (flowLayer) untrack(() => recolorFlows())
+    if (flowCtx) untrack(() => deferHeavy(() => recolorFlows()))
   })
 
   // La liste des flowmaps dépend des filtres (période, espèce) : on la recharge quand ils changent
@@ -2450,10 +2870,20 @@
 
 <svelte:window onkeydown={onEscape} />
 
-<div class="map-wrapper" class:lasso={lassoMode && showFlowmaps && !neighborMode && !compare && !readonly} class:picking={crossPick} class:overlay-top={overlayTop} class:clipped={clipLeft !== null} style={clipLeft !== null ? `--clip: ${clipLeft}%` : ''}>
-  <canvas bind:this={bgEl}></canvas>
-  <svg bind:this={svgEl}></svg>
-  <canvas bind:this={canvasEl}></canvas>
+<div class="map-wrapper" class:lasso={lassoMode && showFlowmaps && !neighborMode && !compare && !readonly} class:picking={crossPick} class:overlay-top={overlayTop} class:clipped={clipLeft !== null}>
+  <!-- Le découpage est posé directement sur chaque élément (pas par une variable CSS sur le conteneur : elle serait héritée
+       par les dizaines de milliers de tracés, dont le style serait recalculé à chaque mouvement de la barre) -->
+  {#if clipLeft !== null}<div class="sea" style="clip-path: inset(0 0 0 {clipLeft}%)"></div>{/if}
+  <canvas bind:this={bgEl} style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
+  <svg bind:this={svgEl} style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></svg>
+  <svg bind:this={analysisSvgEl} class="analysis-svg" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></svg>
+  <canvas bind:this={flowCanvasEl} class="flow-canvas" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
+  <!-- Heatmap des croisements : par-dessus les flux (qui gardent leurs couleurs) -->
+  <svg bind:this={analysisSvgEl} class="analysis-svg" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></svg>
+  <!-- Croisements des flux (tronçons colorés) sur un canvas à part, déplacé par CSS (calque GPU) pendant un zoom ou un déplacement ;
+       il n'est pas coupé à son cadre, pour que les tracés qui entrent dans la vue restent visibles -->
+  <canvas bind:this={crossCanvasEl} class="cross-canvas" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
+  <canvas bind:this={canvasEl} style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
   {#if flowMenu}
     <div class="flow-menu" style="left: {flowMenu.x}px; top: {flowMenu.y}px">
       <div class="flow-menu-title">
@@ -2827,16 +3257,10 @@
   /* Le cadre entier couvrirait la carte de gauche : seul le calque SVG (découpé, donc cliquable seulement à droite de la barre) reçoit la souris */
   .map-wrapper.clipped { pointer-events: none; }
   .map-wrapper.clipped > svg { pointer-events: auto; }
-  .map-wrapper.clipped::before {
-    content: '';
+  .map-wrapper > .sea {
     position: absolute;
     inset: 0;
     background: var(--sea);
-    clip-path: inset(0 0 0 var(--clip));
-  }
-  .map-wrapper.clipped > canvas,
-  .map-wrapper.clipped > svg {
-    clip-path: inset(0 0 0 var(--clip));
   }
   .map-wrapper.overlay-top canvas:first-of-type { display: none; }
   .legends.right { left: auto; right: 10px; }
@@ -2880,6 +3304,13 @@
     height: 100%;
   }
   canvas {
+    pointer-events: none;
+    transform-origin: 0 0;
+    will-change: transform;
+  }
+  /* Calque des flux : jamais cliquable, déplacé par CSS depuis son coin haut gauche */
+  svg.analysis-svg,
+  .map-wrapper.clipped > svg.analysis-svg {
     pointer-events: none;
   }
 </style>

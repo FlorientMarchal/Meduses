@@ -2,18 +2,25 @@
   // Fiche de réglages d'un côté de la comparaison (flottante, dans la carte).
   // `draft` est modifié librement ; rien ne change à l'écran tant qu'on n'a pas cliqué sur « Show ».
   let {
-    side, where, color, advanced = false, versions = ['v2'], draft = $bindable(), choices = [], speciesList = [], periodLabel = '',
+    side, where, color, advanced = false, versions = ['v3'], draft = $bindable(), choices = [], speciesList = [], periodLabel = '',
     active = false, onactivate, onuse, notice = '', dirty = false, busy = false, onshow,
   } = $props()
 
   let open = $state(true)
+  // Un clic sur une fiche qui n'est pas active l'active (la heatmap règle alors son côté) et la déplie ; il ne la replie pas.
+  // Seul un clic sur l'en-tête d'une fiche déjà active bascule ouvert / fermé.
+  let justActivated = false
+  function toggle() {
+    if (justActivated) { open = true; return }
+    open = !open
+  }
 </script>
 
 <!-- Les clics et la molette sur la fiche ne doivent pas déplacer / zoomer la carte qui est derrière -->
 <!-- Toucher une fiche en fait le côté que la heatmap règle (la fiche active est entourée de sa couleur) -->
 <div class="card" class:right={side === 'B'} class:active style="--side: {color}" role="group" aria-label="Settings of the {where} side"
-  onpointerdown={e => { e.stopPropagation(); onactivate() }} onwheel={e => e.stopPropagation()}>
-  <button type="button" class="head" onclick={() => open = !open} aria-expanded={open}>
+  onpointerdown={e => { e.stopPropagation(); justActivated = !active; onactivate() }} onclick={() => { justActivated = false }} onwheel={e => e.stopPropagation()}>
+  <button type="button" class="head" onclick={toggle} aria-expanded={open}>
     <b>{side}</b> <span class="where">{where}</span>
     {#if active}<span class="heat" title="The heatmap sets the period of this side">heatmap</span>{/if}
     {#if busy}<span class="busy"><i class="spin"></i>loading…</span>{:else if dirty}<span class="dirty">not applied</span>{/if}

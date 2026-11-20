@@ -6,3 +6,4 @@ data/*.csv
 .DS_Store
 frontend/dist/
 flowmap/pelagia_trajectories.csv
+flowmap/pelagia_multi/

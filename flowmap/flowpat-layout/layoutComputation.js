@@ -10,35 +10,47 @@ import {
 import { workerPool } from './poolInstance.js'; // We'll make this in the next step
 
 async function createPoints(
-  currentNode, nodes, widthFactor
+  currentNode, key, widthFactor
 ) {
   // Split the 360° loop into chunks equal to pool size
   const poolSize = workerPool.workers.length;
   const chunkSize = Math.ceil(360 / poolSize);
 
+  // Les nœuds ont déjà été envoyés aux workers (voir createControlPoints) : on ne passe que l'identifiant du nœud
   let results = await workerPool.runTask({
-        currentNode, nodes, widthFactor,
+        key, currentNodeId: currentNode.id, widthFactor,
         poolSize,
         chunkSize
       });
   return results;
   }
 
+let datasetCounter = 0;
+
 
 function createTrajectories(nodes, points){
   // Count number of nan points in points array
   let trajectories = [];
   let nodesArray = Object.values(nodes);
+  // Index des points par (parent, enfant, arrivée, ancre/contrôle) : évite un parcours complet de `points` pour chaque
+  // arête (coût quadratique). On garde le premier point rencontré, comme `Array.find`.
+  const index = new Map();
+  for (const p of points) {
+    const key = `${p.parentId}|${p.childId}|${p.arrival ? 1 : 0}|${p.defaultPoint === undefined ? 'a' : 'c'}`;
+    if (!index.has(key)) index.set(key, p);
+  }
+  const lookup = (parentId, childId, arrival, control) =>
+    index.get(`${parentId}|${childId}|${arrival ? 1 : 0}|${control ? 'c' : 'a'}`);
   nodesArray.forEach(node => {
     node.children = node.children || {};
     // For each child, create trajectory
     Object.keys(node.children).forEach(childId => {
       // Find departureAnchorPoint, departureControlPoint, arrivalAnchorPoint, arrivalControlPoint in points array
-      let departureAnchorPoint = points.find(ap => ap.parentId == node.id && ap.childId == childId && ap.arrival == false && ap.defaultPoint === undefined);
-      let departureControlPoint = points.find(cp => cp.parentId === node.id && cp.childId === childId && cp.arrival === false && cp.defaultPoint !== undefined);
-      let arrivalAnchorPoint = points.find(ap => ap.parentId == node.id && ap.childId == childId && ap.arrival=== true && ap.defaultPoint === undefined);
-      let arrivalControlPoint = points.find(cp => cp.parentId === node.id && cp.childId === childId && cp.arrival === true && cp.defaultPoint !== undefined);
-  
+      let departureAnchorPoint = lookup(node.id, childId, false, false);
+      let departureControlPoint = lookup(node.id, childId, false, true);
+      let arrivalAnchorPoint = lookup(node.id, childId, true, false);
+      let arrivalControlPoint = lookup(node.id, childId, true, true);
+
       let trajectory = {
         points: [
           departureAnchorPoint,
@@ -74,11 +86,27 @@ async function createControlPoints(nodes, widthFactor){
       }
     });
 
-  // Map nodesArray with async call to worker in "createPoints.js"
-  let results = await Promise.all(nodesArray.map(node => {
-    return createPoints(node, nodes, widthFactor);
-  }));
+  // Les nœuds (poids déjà mis à l'échelle) sont envoyés une fois à chaque worker
+  const key = ++datasetCounter;
+  workerPool.broadcast({ type: 'init', key, nodes });
+  try {
+    // Un message par bloc de nœuds contigus (au lieu d'un par nœud) : des dizaines de milliers de petits messages
+    // coûtaient plus cher que le calcul lui-même. Les résultats sont recollés dans l'ordre des nœuds.
+    const poolSize = workerPool.workers.length;
+    const chunk = Math.max(1, Math.ceil(nodesArray.length / (poolSize * 2)));
+    const jobs = [];
+    for (let i = 0; i < nodesArray.length; i += chunk) {
+      jobs.push(workerPool.runTask({
+        key,
+        currentNodeIds: nodesArray.slice(i, i + chunk).map(n => n.id),
+        widthFactor,
+      }));
+    }
+    let results = await Promise.all(jobs);
   return results.flat();
+  } finally {
+    workerPool.broadcast({ type: 'release', key });
+  }
 }
 
 export async function computeFlowMap(nodes, widthFactor=1){

@@ -6,12 +6,23 @@ from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 import json
+import math
+import os
+import re
+import sys
+import hashlib
+import shutil
+import subprocess
+import threading
+import time
+from pydantic import BaseModel
 
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    # Le serveur de dev Vite peut tourner sur localhost ou 127.0.0.1, sur n'importe quel port (5174 si 5173 est pris…)
+    allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -27,7 +38,7 @@ db_config = {
 # Versions des graphes de flowmap : flowmap/pelagia_graphs_v2, _v3… (le dossier d'origine pelagia_graphs, la v1, n'est plus utilisé).
 # Une version existe dès que son dossier contient un index.json : il suffit de déposer le dossier, sans rien modifier ici.
 FLOWMAP_ROOT = Path(__file__).resolve().parent.parent / "flowmap"
-DEFAULT_VERSION = "v2"
+DEFAULT_VERSION = "v3"
 
 
 def flowmap_versions():
@@ -111,6 +122,7 @@ def load_data():
     rows = query("""
         SELECT station_id, fieldwork_year, fieldwork_month, worms_id, COUNT(*)
         FROM Observation
+        WHERE presence_absence = 1
         GROUP BY station_id, fieldwork_year, fieldwork_month, worms_id
     """)
     obs = {}
@@ -124,7 +136,7 @@ def load_data():
     rows = query("""
         SELECT station_id, fieldwork_year, fieldwork_month, fieldwork_day, worms_id, COUNT(*)
         FROM Observation
-        WHERE fieldwork_year IS NOT NULL AND fieldwork_month IS NOT NULL AND fieldwork_day IS NOT NULL
+        WHERE presence_absence = 1 AND fieldwork_year IS NOT NULL AND fieldwork_month IS NOT NULL AND fieldwork_day IS NOT NULL
         GROUP BY station_id, fieldwork_year, fieldwork_month, fieldwork_day, worms_id
     """)
     obs_dates = {}
@@ -238,6 +250,8 @@ def get_obs(station_id, f):
 
 
 def get_h3(lat_max, lon_min, lat_min, lon_max, res):
+    if not all(math.isfinite(v) for v in (lat_max, lon_min, lat_min, lon_max)):
+        raise HTTPException(status_code=400, detail="coordonnées invalides")
     rectangle = h3.LatLngPoly([
         (lat_max, lon_min),
         (lat_max, lon_max),
@@ -348,7 +362,7 @@ def flowmap_observations(version=DEFAULT_VERSION):
     records = flowmap_records(version)
     return query(
         "SELECT record_id, station_id, fieldwork_year, fieldwork_month, fieldwork_day, worms_id "
-        "FROM Observation WHERE record_id IN (%s)" % ",".join(["%s"] * len(records)),
+        "FROM Observation WHERE presence_absence = 1 AND record_id IN (%s)" % ",".join(["%s"] * len(records)),
         records
     )
 
@@ -399,7 +413,7 @@ def flowmap_graph(record, version=DEFAULT_VERSION):
 def flowmap_origin(record):
     """Date et station de l'observation à l'origine d'un flowmap."""
     rows = query(
-        "SELECT fieldwork_year, fieldwork_month, fieldwork_day, station_id, worms_id FROM Observation WHERE record_id = %s",
+        "SELECT fieldwork_year, fieldwork_month, fieldwork_day, station_id, worms_id FROM Observation WHERE presence_absence = 1 AND record_id = %s",
         (record,)
     )
     year, month, day, station_id, worms_id = rows[0]
@@ -456,7 +470,7 @@ def flowmap_candidates(record: str, radius: float = 20, window: int = 7, species
 
 @app.get("/api/years")
 def years():
-    rows = query("SELECT MIN(fieldwork_year), MAX(fieldwork_year) FROM Observation")
+    rows = query("SELECT MIN(fieldwork_year), MAX(fieldwork_year) FROM Observation WHERE presence_absence = 1")
     return {"min": rows[0][0], "max": rows[0][1]}
 
 
@@ -572,7 +586,7 @@ def station_records(number: int, ranges: str = "", species: str = ""):
     station_id = d["station_ids"][number]
 
     rows = query(
-        "SELECT record_id, fieldwork_year, fieldwork_month, worms_id FROM Observation WHERE station_id = %s",
+        "SELECT record_id, fieldwork_year, fieldwork_month, worms_id FROM Observation WHERE presence_absence = 1 AND station_id = %s",
         (station_id,)
     )
 
@@ -644,6 +658,130 @@ def compute_hexagons(res, ranges, species):
             "boundary": d["boundaries"][cell]
         })
     return result
+
+
+# ---- Flowmap fusionné : un seul graphe calculé par le pipeline FlowPat (dossier flowpat_multi_obs) ----
+# Le script multi_obs.py lit le CSV des trajectoires, regroupe celles des observations demandées et écrit un flowmap ;
+# on en garde le graphe. Réglages par variables d'environnement : PIPELINE_DIR (dossier de multi_obs.py), MULTI_OBS_CSV
+# (trajectoires), MULTI_OBS_PYTHON (interpréteur), MULTI_OBS_TIMEOUT (secondes), MULTI_OBS_MAX (observations).
+# Le résultat est gardé dans flowmap/pelagia_multi/<clé>/graph.json : une même sélection n'est calculée qu'une fois.
+MULTI_ROOT = FLOWMAP_ROOT / "pelagia_multi"
+# flowpat_multi_obs_app : copie de flowpat_multi_obs (gardé intact) qui accepte la portée spatiale et la fenêtre de temps
+PIPELINE_DIR = Path(os.environ.get("PIPELINE_DIR", Path(__file__).resolve().parent.parent / "flowpat_multi_obs_app"))
+MULTI_OBS_CSV = Path(os.environ.get("MULTI_OBS_CSV", FLOWMAP_ROOT / "pelagia_trajectories.csv"))
+MULTI_MAX_OBSERVATIONS = int(os.environ.get("MULTI_OBS_MAX", "100"))
+multi_jobs = {}  # clé -> {"status": "running" | "error", "message": str}
+multi_lock = threading.Lock()
+multi_slot = threading.Semaphore(1)  # le calcul est lourd : un seul à la fois
+
+
+class MergeRequest(BaseModel):
+    records: list[str]
+    version: str = DEFAULT_VERSION
+    radius: float = 20      # portée spatiale du regroupement, km (le « Search radius » de l'appli)
+    window: float = 1.8     # fenêtre de temps du regroupement, jours (le « Date window » de l'appli)
+
+
+def pipeline_revision():
+    """Empreinte du code et des données du pipeline : si l'un change, les fusions en cache ne sont plus valables."""
+    digest = hashlib.sha1()
+    for f in sorted([*PIPELINE_DIR.glob("flowpat/*.py"), *PIPELINE_DIR.glob("flowpat/data/*")]):
+        digest.update(f.name.encode() + f.read_bytes())
+    return digest.hexdigest()[:8]
+
+
+PIPELINE_REVISION = pipeline_revision()
+
+
+def multi_key(records, version, radius, window):
+    return hashlib.sha1(f"{PIPELINE_REVISION}|{version}|{radius:g}|{window:g}|{','.join(sorted(records))}".encode()).hexdigest()[:16]
+
+
+def run_multi_obs(key, records, radius, window):
+    """Lance multi_obs.py dans un dossier de travail à part et range le graphe obtenu dans le cache."""
+    work = MULTI_ROOT / f"{key}.work"
+    try:
+        script = PIPELINE_DIR / "multi_obs.py"
+        if not script.exists():
+            raise RuntimeError(f"pipeline not found: {script} (set PIPELINE_DIR)")
+        if not MULTI_OBS_CSV.exists():
+            raise RuntimeError(f"trajectories not found: {MULTI_OBS_CSV} (set MULTI_OBS_CSV)")
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        (work / "ids.txt").write_text("\n".join(records) + "\n")
+        with multi_slot:
+            done = subprocess.run(
+                [os.environ.get("MULTI_OBS_PYTHON", sys.executable), str(script), str(MULTI_OBS_CSV),
+                 "--ids-file", str(work / "ids.txt"), "-o", str(work), "--name", "merged", "--no-svg",
+                 "--bandwidth-km", f"{radius:g}", "--time-window", f"{window:g}"],
+                cwd=work, capture_output=True, text=True,
+                timeout=int(os.environ.get("MULTI_OBS_TIMEOUT", "1800"))
+            )
+        if done.returncode != 0:
+            raise RuntimeError((done.stderr or done.stdout or "multi_obs.py failed").strip()[-300:])
+        result = json.loads((work / "merged_flowmap.json").read_text())
+        graph = result["graph"]
+        graph.pop("paths", None)  # chemins de chaque trajectoire : inutiles pour dessiner, et lourds
+        target = MULTI_ROOT / key
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "graph.json").write_text(json.dumps(graph))
+        (target / "observations.txt").write_text("\n".join(records) + "\n")
+        with multi_lock:
+            multi_jobs.pop(key, None)
+    except Exception as e:  # noqa: BLE001 : on renvoie le motif au navigateur
+        message = "multi_obs.py timed out" if isinstance(e, subprocess.TimeoutExpired) else str(e)
+        with multi_lock:
+            multi_jobs[key] = {"status": "error", "message": message}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@app.post("/api/flowmap-merge")
+def flowmap_merge(req: MergeRequest):
+    """Demande le flowmap fusionné de plusieurs observations : calcul lancé en arrière-plan, ou résultat déjà en cache."""
+    known = set(flowmap_records(req.version))
+    records = sorted(set(req.records))
+    if len(records) < 2:
+        raise HTTPException(status_code=400, detail="au moins deux observations")
+    if len(records) > MULTI_MAX_OBSERVATIONS:
+        raise HTTPException(status_code=400, detail=f"{MULTI_MAX_OBSERVATIONS} observations au maximum")
+    if any(r not in known for r in records):
+        raise HTTPException(status_code=404, detail="flowmap inconnu")
+    if not (1 <= req.radius <= 200 and 0.2 <= req.window <= 30):
+        raise HTTPException(status_code=400, detail="portée ou fenêtre hors limites")
+    key = multi_key(records, req.version, req.radius, req.window)
+    if (MULTI_ROOT / key / "graph.json").exists():
+        return {"key": key, "status": "done"}
+    with multi_lock:
+        job = multi_jobs.get(key)
+        if job is None or job["status"] == "error":  # une erreur précédente peut être réessayée
+            multi_jobs[key] = {"status": "running", "message": ""}
+            threading.Thread(target=run_multi_obs, args=(key, records, req.radius, req.window), daemon=True).start()
+    return {"key": key, "status": "running"}
+
+
+@app.get("/api/flowmap-merge/{key}")
+def flowmap_merge_status(key: str):
+    if not re.fullmatch(r"[0-9a-f]{16}", key):
+        raise HTTPException(status_code=400, detail="clé invalide")
+    if (MULTI_ROOT / key / "graph.json").exists():
+        return {"key": key, "status": "done"}
+    with multi_lock:
+        job = multi_jobs.get(key)
+    if job is None:
+        raise HTTPException(status_code=404, detail="calcul inconnu")
+    return {"key": key, **job}
+
+
+@app.get("/api/flowmap-merge/{key}/graph")
+def flowmap_merge_graph(key: str):
+    if not re.fullmatch(r"[0-9a-f]{16}", key):
+        raise HTTPException(status_code=400, detail="clé invalide")
+    path = MULTI_ROOT / key / "graph.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="graphe pas encore prêt")
+    return json.loads(path.read_text())
+
 
 
 load_data()

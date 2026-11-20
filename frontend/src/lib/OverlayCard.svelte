@@ -2,7 +2,7 @@
   // Fiche unique de la superposition : la période et l'espèce de chaque côté, puis des réglages communs aux deux.
   // Rien ne change à l'écran tant qu'on n'a pas cliqué sur « Show ».
   let {
-    advanced = false, versions = ['v2'], draftA = $bindable(), draftB = $bindable(), speciesList = [], periodA = '', periodB = '', colorA, colorB,
+    advanced = false, versions = ['v3'], draftA = $bindable(), draftB = $bindable(), speciesList = [], periodA = '', periodB = '', colorA, colorB,
     editSide = 'A', onedit, onswap, dirty = false, busy = false, notices = ['', ''], onshow,
   } = $props()
 

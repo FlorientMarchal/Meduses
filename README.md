@@ -54,7 +54,7 @@ The table schema (`station`, `Observation`, `Taxonomie`, `Projet`) is not versio
 
 ```bash
 cd backend
-uvicorn main:app --reload          # http://127.0.0.1:8000/api
+uvicorn main:app --reload --port 8001   # http://127.0.0.1:8001/api
 ```
 
 ### 3. Frontend
@@ -75,6 +75,6 @@ npm run dev                        # http://localhost:5173
 - `flowmap/pelagia_trajectories.csv` (3.4 GB, the raw trajectories used to generate the graphs) is **not** versioned
   and is not used by the site.
 - The site needs the backend and MySQL: it cannot be published as is on GitHub Pages (the API is called on
-  `http://127.0.0.1:8000`).
+  `http://127.0.0.1:8001`).
 - Hidden options: the code for hexagons, point colors by month / year, tooltips, multiple selections and station
   neighbors is kept; the `ALL_OPTIONS` constant in `frontend/src/App.svelte` shows them again.

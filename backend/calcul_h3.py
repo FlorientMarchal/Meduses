@@ -132,10 +132,15 @@ for _, row in station_df.iterrows():
 cursor.executemany(query_station, station_data)
 
 query_obs = """
-    INSERT IGNORE INTO Observation
+    INSERT INTO Observation
     (record_id, fieldwork_id, fieldwork_year, fieldwork_month, fieldwork_day, presence_absence, worms_id, station_id, project_id)
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+    ON DUPLICATE KEY UPDATE presence_absence = VALUES(presence_absence)
 """
+# 0 = absence, 1 = présence. Ne pas écrire `x or 1` : 0 est « faux » et une absence deviendrait une présence.
+def presence(val):
+    p = clean_value(val, is_int=True)
+    return 1 if p is None else p
 obs_data = []
 for _, row in df.iterrows():
     obs_data.append((
@@ -144,7 +149,7 @@ for _, row in df.iterrows():
         clean_value(row['Fieldwork_year_value'], is_int=True),
         clean_value(row['Fieldwork_month_value'], is_int=True),
         clean_value(row['Fieldwork_day_value'], is_int=True),
-        clean_value(row['Presence_Absence'], is_int=True) or 1,
+        presence(row['Presence_Absence']),
         clean_value(row['WORMS_ID']),
         clean_value(row['Sampling_station_ID']),
         clean_value(row['Project_ID'])
