@@ -55,7 +55,9 @@
         <input type="range" min="1" max="5" bind:value={draftA.window} />
       </label>
     {/if}
+    <!-- en pause : densité des arrivées
     <label class="check"><input type="checkbox" bind:checked={draftA.arrivals} /> Arrival density</label>
+    -->
     <label class="check"><input type="checkbox" bind:checked={draftA.heat} /> Crossings heatmap</label>
     {/if}
 

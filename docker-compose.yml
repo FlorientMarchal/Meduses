@@ -1,0 +1,47 @@
+# Site complet : docker compose up -d --build   →   http://localhost:8080
+services:
+  db:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.db
+    restart: unless-stopped
+    # Le backend cherche MySQL sur 127.0.0.1:8889 (en dur dans main.py) : MySQL écoute donc sur 8889
+    command: ["--port=8889"]
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: meduses
+    volumes:
+      - dbdata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -P8889 -proot --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    restart: unless-stopped
+    # Même réseau que db : 127.0.0.1:8889 pointe vers MySQL, sans modifier le code du backend.
+    # MySQL n'est publié nulle part : seul nginx est exposé.
+    network_mode: "service:db"
+    depends_on:
+      db:
+        condition: service_healthy
+    # volumes:
+    #   - ./flowmap/pelagia_trajectories.csv:/app/flowmap/pelagia_trajectories.csv:ro   # pour la fusion de graphes
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      - api
+
+volumes:
+  dbdata:

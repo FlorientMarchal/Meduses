@@ -300,6 +300,7 @@ def main(argv=None) -> None:
     parser.add_argument("--name", default="multi_obs", help="output file prefix")
     parser.add_argument("--simplify", type=float, default=None, help="simplification radius, km (0: off; default: 3 x bandwidth)")
     parser.add_argument("--bandwidth-km", type=float, default=None, help="spatial reach h of the bundling and clustering, km (default 20)")
+    parser.add_argument("--avoid-land", action="store_true", help="land barrier: keep the trajectories off the land")
     parser.add_argument("--time-window", type=float, default=None, help="time window omega, days (default 1.8)")
     parser.add_argument("--no-svg", action="store_true", help="only write the JSON")
     for name, default in dataclasses.asdict(Columns()).items():
@@ -313,7 +314,7 @@ def main(argv=None) -> None:
     if not ids:
         parser.error("give at least one observation id (arguments or --ids-file)")
     columns = Columns(**{name: getattr(args, f"column_{name}") or None for name in dataclasses.asdict(Columns())})
-    result = flow_map(args.trajectories, ids, columns, app_params(args.bandwidth_km, args.time_window, args.simplify))
+    result = flow_map(args.trajectories, ids, columns, app_params(args.bandwidth_km, args.time_window, args.simplify, args.avoid_land))
     args.output.mkdir(parents=True, exist_ok=True)
     path = args.output / f"{args.name}_flowmap.json"
     path.write_text(json.dumps(result, separators=(",", ":")))

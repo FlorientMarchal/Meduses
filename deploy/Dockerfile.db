@@ -1,0 +1,3 @@
+# MySQL avec le schéma et les données importés au premier démarrage. Contexte de build : la racine du dépôt.
+FROM mysql:8.0
+COPY deploy/db/ /docker-entrypoint-initdb.d/

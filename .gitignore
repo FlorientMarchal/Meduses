@@ -7,3 +7,4 @@ data/*.csv
 frontend/dist/
 flowmap/pelagia_trajectories.csv
 flowmap/pelagia_multi/
+.env

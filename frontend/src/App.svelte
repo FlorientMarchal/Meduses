@@ -8,6 +8,7 @@
   import CompareBar from './lib/CompareBar.svelte'
   import { downloadText, downloadSvg, downloadPng, standalone, compose, withTitle } from './lib/exportMap.js'
   import { selectionColor, setDark, sideColor, duoColor, sideGradient } from './lib/colors.js'
+  import AboutModal from './lib/AboutModal.svelte'
   import lirmmLogo from './assets/lirmm-logo.png'
   import marbecLogo from './assets/marbec-logo-transparent.png'
 
@@ -101,12 +102,11 @@
     lassoMode = false
     highlightMode = false
     editing = false
-    showFlowNeighbors = u === 'chain'
     compare = u === 'compare'
     usage = u
   }
   let showArrivals = $state(false)
-  let showFlowNeighbors = $state(false)
+  let showFlowNeighbors = $state(true)
 
   // Thème sombre : mémorisé dans le navigateur (si le stockage est bloqué, on reste en clair)
   let dark = $state((() => { try { return localStorage.getItem('meduses-theme') === 'dark' } catch { return false } })())
@@ -119,20 +119,27 @@
   let showCrossHeat = $state(false)
   let crossMin = $state(2)
   let monoFlows = $state(false)
-  let mergeFlows = $state(false)
+  // Regroupement en un seul flowmap : toujours appliqué dès qu'on affiche plus d'une observation (plus de case à cocher)
+  let mergeFlows = $state(true)
   let flowRadius = $state(20)
-  let flowWindow = $state(5)
+  let flowWindow = $state(2)
+  // Les curseurs rayon / fenêtre ne déclenchent le calcul qu'au relâchement : en glissant on ne change que l'affichage
+  let radiusShown = $state(flowRadius)
+  let windowShown = $state(flowWindow)
+  $effect(() => { radiusShown = flowRadius })
+  $effect(() => { windowShown = flowWindow })
   let carte
   let flowList = $state([])
   let flowTotal = $state(0)
   let flowAll = $state(false)
-  const MAX_ALL = 300
+  const MAX_ALL = Infinity
   let flowBusy = $state(false)
   let flowAllCount = $state(0)
   let flowProgress = $state(0)
   let flowNotice = $state('')
   let flowAllKind = $state('month')
   let mapLoading = $state(false)
+  let mapBlocked = $state(false) // chargement long : la carte est voilée, la heatmap aussi est bloquée
   let editing = $state(false)
   let choiceModified = $state(false)
   let choiceList = $state([])
@@ -154,6 +161,10 @@
 
   let speciesList = $state([])
   let speciesSearch = $state('')
+  // Parcours guidé : 1. une espèce, 2. une période dans la heatmap ; le reste est bloqué jusque-là
+  // (une fois un affichage ou un choix en cours, on ne bloque plus : il faut pouvoir en sortir)
+  let periodChosen = $derived(selections.length > 0 || flowChainSize > 0 || flowAll || choiceList.length > 0 || compare)
+  let unlocked = $derived(species !== '' && periodChosen)
   let species = $derived(speciesList.find(s => s.name === speciesSearch)?.id ?? '')
   let showSpeciesDropdown = $state(false)
   let filteredSpecies = $derived(
@@ -179,13 +190,14 @@
 
   // Comparaison de deux choix de flowmaps : la carte est coupée par une barre, un choix de chaque côté
   let compare = $state(false)
-  let compareMode = $state('slider')
+  // Slider et overlay mis en pause : seul le côte à côte est proposé (le code reste, il suffit de remettre les deux boutons radio)
+  let compareMode = $state('side')
   let overlayColors = $state('scale')
   let lassoMode = $state(false)
   let highlightMode = $state(false)
   // Slider et côte à côte : une carte par côté, avec sa fiche de réglages (« brouillon ») ; le bouton Show copie le
   // brouillon dans les options « appliquées » de la carte du côté. Superposition : réglages communs, carte unique.
-  const newSide = () => ({ mode: 'flows', version: 'v3', source: 'period', sel: [], species: '', neighbors: false, radius: 20, window: 5, arrivals: false, crossings: false, crossMin: 2, heat: false, mono: false })
+  const newSide = () => ({ mode: 'flows', version: 'v3', source: 'period', sel: [], species: '', neighbors: false, radius: 20, window: 2, arrivals: false, crossings: false, crossMin: 2, heat: false, mono: false })
   let draft = $state({ A: newSide(), B: newSide() })
   let applied = $state({ A: null, B: null })
   let paneMode = $derived(compare)
@@ -234,11 +246,24 @@
   let mapEl
   let heatmapEl
   let leftReachesHeatmap = $state(false)
+  // Heatmap repliée : la carte récupère toute la hauteur
+  let heatmapHidden = $state(false)
+  // Pendant l'animation de repli/dépli on ne remesure pas (sinon la hauteur cible change en route et la carte est redessinée plusieurs fois)
+  let heatmapAnimating = false
+  let animTimer = 0
+  function toggleHeatmap() {
+    heatmapAnimating = true
+    heatmapHidden = !heatmapHidden
+    clearTimeout(animTimer)
+    animTimer = setTimeout(() => { heatmapAnimating = false; measureLeft() }, 500)
+  }
 
   function measureLeft() {
     if (!leftEl || !mapEl || !heatmapEl) return
+    if (heatmapAnimating) return
+    if (heatmapHidden) { leftReachesHeatmap = false; return }
     const last = leftEl.lastElementChild
-    const svg = heatmapEl.querySelector('svg')
+    const svg = heatmapEl.querySelector('svg:not(.chev)')
     if (!last || !svg) return
     const content = last.getBoundingClientRect().bottom - leftEl.getBoundingClientRect().top
     // Hauteur qu'aurait la carte avec la heatmap pleine largeur (indépendante de l'état en cours,
@@ -317,8 +342,8 @@
   let mapZoomed = $state(false)
   let canReset = $derived(
     compare || selections.length > 0 || speciesSearch !== '' || flowChainSize > 0 || flowAll || mapZoomed || choiceList.length > 0 ||
-    showHex || colorPoints || multiple || showTips || showArrivals || showFlowNeighbors || showCrossings || showCrossHeat ||
-    monoFlows || mergeFlows || voisins || crossMin !== 2 || flowRadius !== 20 || flowWindow !== 5 || radius !== 50 || windowDays !== 30
+    showHex || colorPoints || multiple || showTips || showArrivals || !showFlowNeighbors || showCrossings || showCrossHeat ||
+    monoFlows || voisins || crossMin !== 2 || flowRadius !== 20 || flowWindow !== 2 || radius !== 50 || windowDays !== 30
   )
 
   // Remet TOUT à zéro : période, espèce, toutes les cases et curseurs, flowmaps affichés et vue de la carte
@@ -326,7 +351,7 @@
     if (flowChainSize > 0 || flowAll) carte.exitFlowmap()
     carte.clearChoices()
     compare = false
-    compareMode = 'slider'
+    compareMode = 'side'
     highlightMode = false
     overlayColors = 'scale'
     lassoMode = false
@@ -342,14 +367,14 @@
     showFlowmaps = true
     usage = 'explore'
     showArrivals = false
-    showFlowNeighbors = false
+    showFlowNeighbors = true
     showCrossings = false
     showCrossHeat = false
     monoFlows = false
-    mergeFlows = false
+    mergeFlows = true
     crossMin = 2
     flowRadius = 20
-    flowWindow = 5
+    flowWindow = 2
     voisins = false
     radius = 50
     windowDays = 30
@@ -416,7 +441,8 @@
   function liveCheck(side, d) {
     clearTimeout(liveTimer[side])
     const token = ++liveToken[side]
-    if (d.mode !== 'flows' || d.source !== 'period') { paneNotice[side] = ''; return }
+    // Les côtés ne se règlent plus par période (seulement par choix enregistré) : plus de vérification du nombre de flowmaps
+    if (true || d.mode !== 'flows' || d.source !== 'period') { paneNotice[side] = ''; return }
     liveTimer[side] = setTimeout(async () => {
       try {
         const response = await fetch(`${API}/flowmaps?ranges=${d.ranges}&species=${d.species}&version=${d.version}`)
@@ -468,8 +494,7 @@
       const period = { sel: selections.map(r => ({ ...r })), species }
       draft = { A: { ...newSide(), ...base, ...period }, B: { ...newSide(), ...base, ...period, sel: period.sel.map(r => ({ ...r })) } }
       editSide = 'A'
-      showSide('A')
-      showSide('B')
+      // Rien n'est affiché tant qu'un choix n'est pas sélectionné de chaque côté (la carte est grisée, le menu au centre)
     })
   })
 
@@ -494,7 +519,7 @@
     await tick()
     const source = `c${choiceList.length - 1}`
     switchUsage('compare')
-    compareMode = 'slider'
+    compareMode = 'side'
     await tick()
     await tick()
     // À la première ouverture de la comparaison, les deux côtés se chargent d'abord avec la période : on attend
@@ -597,8 +622,10 @@
         <section class="fsec">
           <h3>Compare</h3>
           <div class="modes" role="radiogroup" aria-label="Comparison mode">
+            <!-- en pause : Slider et Overlay
             <label><input type="radio" name="cmode" value="slider" bind:group={compareMode} /> Slider</label>
             <label><input type="radio" name="cmode" value="overlay" bind:group={compareMode} /> Overlay</label>
+            -->
             <label><input type="radio" name="cmode" value="side" bind:group={compareMode} /> Side by side</label>
           </div>
           {#if compareMode === 'overlay'}
@@ -627,20 +654,25 @@
 
 {#snippet neighborOptions()}
           <div class="neighbor-settings">
-            <label>Search radius: {flowRadius} km
-              <input type="range" min="5" max="100" step="5" bind:value={flowRadius} />
+            <label>Search radius: {radiusShown} km
+              <input type="range" min="5" max="100" step="5" value={radiusShown}
+                oninput={e => radiusShown = +e.currentTarget.value} onchange={e => flowRadius = +e.currentTarget.value} />
             </label>
-            <label>Date window: ± {flowWindow} days
-              <input type="range" min="1" max="5" bind:value={flowWindow} />
+            <label>Date window: ± {windowShown} days
+              <input type="range" min="1" max="5" value={windowShown}
+                oninput={e => windowShown = +e.currentTarget.value} onchange={e => flowWindow = +e.currentTarget.value} />
             </label>
           </div>
 {/snippet}
 
 {#snippet displayOptions()}
+          <!-- en pause : densité des arrivées
           <label class="check">
             <input type="checkbox" bind:checked={showArrivals} />
             Show arrival density
           </label>
+          -->
+          <!-- en pause : affichage des croisements sur les flowmaps
           <label class="check">
             <input type="checkbox" bind:checked={showCrossings} />
             Show flowmap crossings
@@ -650,24 +682,32 @@
               <input type="range" min="2" max="10" bind:value={crossMin} />
             </label>
           {/if}
+          -->
+          <!-- remplacé par l'interrupteur Vue (Flowmap / Heatmap)
           <label class="check">
             <input type="checkbox" bind:checked={showCrossHeat} />
             Show crossings heatmap
           </label>
+          -->
+          <!-- en pause : flowmaps d'une seule couleur
           <label class="check">
             <input type="checkbox" bind:checked={monoFlows} />
             Single-color flowmaps
           </label>
+          -->
+          <!-- remplacé : le regroupement est toujours appliqué dès que plus d'une observation est affichée
           <label class="check" title="Replace the displayed flowmaps with ONE graph computed from all their trajectories, grouped with the search radius and the date window set under Neighbors (the first time can take a while)">
             <input type="checkbox" bind:checked={mergeFlows} />
             Merge into one flowmap
           </label>
+          -->
 {/snippet}
 
 <div class="page">
   <header>
     <h1>Jellyfish Dynamics</h1>
     <div class="logos">
+      <AboutModal />
       <img src={lirmmLogo} alt="LIRMM" />
       <img src={marbecLogo} alt="MARBEC" class="marbec" />
     </div>
@@ -687,7 +727,7 @@
       Taxonomy
       <div class="dropdown-wrap">
         <div class="combo" class:open={showSpeciesDropdown}>
-          <input bind:value={speciesSearch} placeholder="All species"
+          <input bind:value={speciesSearch} placeholder="Choose a species…"
             onfocus={() => showSpeciesDropdown = true} onblur={onSpeciesBlur} />
           <button type="button" class="chevron" tabindex="-1" aria-label="Open species list"
             onmousedown={(e) => e.preventDefault()}
@@ -710,8 +750,15 @@
       </div>
     </label>
     {#if speciesSearch !== ''}
-      <button class="clear" onclick={() => speciesSearch = ''}>All species</button>
+      <button class="clear" onclick={() => speciesSearch = ''}>Change species</button>
     {/if}
+    {#if !species}
+      <div class="start-hint">① Start by choosing a species: the next steps unlock afterwards.</div>
+    {:else if !periodChosen}
+      <div class="start-hint">② Now choose a period in the heatmap at the bottom (click a month, or drag over several): everything else unlocks afterwards.</div>
+    {/if}
+    <!-- Tout le reste est grisé et bloqué tant qu'aucune espèce n'est choisie -->
+    <div class="gated" class:locked={!unlocked} inert={!unlocked}>
 
     {#if ALL_OPTIONS}
     <label class="check first">
@@ -723,15 +770,43 @@
       Color points by {colorMode === 'month' ? 'month' : 'year'}
     </label>
     {/if}
+    <div class="toggles">
+      <div class="toggle-row" title="Flowmaps, or the heatmap of their crossings">
+        <span class="toggle-label">View</span>
+        <div class="toggle-line"><span class:on={!showCrossHeat}>Flowmap</span>
+        <label class="switch"><input type="checkbox" bind:checked={showCrossHeat} aria-label="View: flowmap or crossings heatmap" /><span class="track"></span></label>
+        <span class:on={showCrossHeat}>Heatmap</span></div>
+      </div>
+      <div class="toggle-row" title="Show the points of all the observations of the selection, and their neighbors (in orange)">
+        <span class="toggle-label">Observations</span>
+        <div class="toggle-line"><span class:on={showFlowNeighbors}>Show</span>
+        <label class="switch"><input type="checkbox" bind:checked={() => !showFlowNeighbors, v => showFlowNeighbors = !v} aria-label="Observations: show or hide" /><span class="track"></span></label>
+        <span class:on={!showFlowNeighbors}>Hide</span></div>
+      </div>
+      {@render neighborOptions()}
+      {#if showFlowNeighbors && usage !== 'compare' && (flowChainSize > 0 || flowAll)}
+        <div class="flow-hint">
+          {#if candidateCount > 0}
+            {candidateCount} neighbors (orange): click one to add it to the selection.
+          {:else if mapLoading}
+            Searching neighbors…
+          {:else}
+            No neighbor found: widen the radius or the window.
+          {/if}
+        </div>
+      {/if}
+    </div>
     <div class="tabs" role="tablist" aria-label="Usage">
       <button type="button" role="tab" aria-selected={usage === 'explore'} class:on={usage === 'explore'} onclick={() => switchUsage('explore')}
         title="Pick flowmaps: one, a whole month or a lasso selection, with analyses">Select</button>
+      <!-- en pause : onglet Neighbors (remplacé par l'interrupteur Observations)
       <button type="button" role="tab" aria-selected={usage === 'chain'} class:on={usage === 'chain'} onclick={() => switchUsage('chain')}
         title="Click a flowmap and chain its nearest neighbors">Neighbors</button>
+      -->
       <button type="button" role="tab" aria-selected={usage === 'compare'} class:on={usage === 'compare'} onclick={() => switchUsage('compare')}
         title="Compare two views: slider, overlay or side by side">Compare</button>
     </div>
-    {#if showFlowmaps && !voisins && usage !== 'compare'}
+    {#if showFlowmaps && !voisins}
       <div class="flow-card">
        <fieldset class="rest">
         <!-- 1. Sélection : ce qui est affiché, les choix mémorisés -->
@@ -742,10 +817,8 @@
               {flowBusy ? `Computing flowmaps… ${flowProgress} / ${flowAllCount}` : `${flowAllCount} flowmaps displayed (${shownPeriod()}).`}
               {flowAllKind === 'lasso' ? ' Click a selected station to remove it.' : ` Click a station with a ${ringName} ring to keep only one.`}
             </span></div>
-            {#if usage === 'chain'}{@render neighborOptions()}{/if}
           {:else if flowChainSize === 0}
-            <div class="flow-step"><span>Click a station with a {ringName} ring on the map to show its flowmap, or select several with the lasso below.</span></div>
-            {#if usage === 'chain'}{@render neighborOptions()}{/if}
+            <div class="flow-step"><span>{showFlowNeighbors ? `Click a station with a ${ringName} ring on the map to show its flowmap` : 'Set Observations to Show to display the stations, then click one to show its flowmap'}, or select several with the lasso below.</span></div>
             <button type="button" class="all" disabled={flowTotal === 0 || flowTotal > MAX_ALL}
               title={flowTotal > MAX_ALL ? `Select a shorter period in the heatmap (max ${MAX_ALL})` : ''}
               onclick={() => carte.showAll()}>
@@ -755,7 +828,6 @@
               <div class="flow-hint">Too many: click a month in the heatmap to narrow down (max {MAX_ALL}).</div>
             {/if}
           {:else}
-            {#if usage === 'chain'}{@render neighborOptions()}{/if}
             <ul class="flow-items">
               {#each flowList as f, i}
                 <li>
@@ -799,7 +871,7 @@
               {flowAll || flowChainSize > 1 ? 'Exit all flowmaps' : 'Exit flowmap'} <kbd>Esc</kbd>
             </button>
           {/if}
-            {#if usage === 'explore' || usage === 'chain'}
+            {#if true}
             <button type="button" class="lasso-btn" class:on={lassoMode} onclick={() => { lassoMode = !lassoMode; if (lassoMode) crossPick = false }}
               title="Click, then draw a loop on the map around the stations to select (Shift + drag also works)">
               {lassoMode ? '✎ Draw on the map… (click or Esc to cancel)' : '✎ Lasso'}
@@ -809,6 +881,7 @@
         </section>
 
         <!-- 2. Voisins : les flowmaps qu'on peut enchaîner -->
+        <!-- en pause : section Neighbors (l'indication est affichée sous l'interrupteur Observations)
         {#if usage === 'chain'}
         <section class="fsec">
           <h3>Neighbors</h3>
@@ -827,9 +900,10 @@
           {/if}
         </section>
         {/if}
+        -->
 
         <!-- 3. Affichage : analyses et style des flux -->
-        {#if usage === 'explore' || usage === 'chain'}
+        {#if true}
         <section class="fsec">
           <h3>Display</h3>
           {@render displayOptions()}
@@ -876,11 +950,13 @@
        </fieldset>
       </div>
     {/if}
+    <!-- en pause : menu propre à l'onglet Compare (le menu de Select reste affiché dans tous les onglets)
     {#if usage === 'compare'}
       <div class="flow-card">
         {@render compareSections()}
       </div>
     {/if}
+    -->
     {#if ALL_OPTIONS}
     <label class="check">
       <input type="checkbox" bind:checked={showTips} />
@@ -946,19 +1022,20 @@
       title="Resets everything: period, species, all options and the map view">
       Reset
     </button>
+    </div>
   </aside>
 
-  <main class="map-area" bind:this={mapEl}>
+  <main class="map-area" class:locked={!unlocked} inert={!unlocked} bind:this={mapEl}>
     {#if paneMode}
       <div class="stage" class:stack={compareMode !== 'side'}>
         {#each ['A', 'B'] as side, k (side)}
-          <div class="pane" style={(compareMode === 'overlay' && k === 1 && !dark ? 'mix-blend-mode: multiply;' : '') + (compareMode === 'slider' && k === 1 ? 'pointer-events: none' : '')}>
+          <div class="pane" class:waiting={draft[side].source === 'period'} style={(compareMode === 'overlay' && k === 1 && !dark ? 'mix-blend-mode: multiply;' : '') + (compareMode === 'slider' && k === 1 ? 'pointer-events: none' : '')}>
             <Carte bind:this={paneRefs[k]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide={k === 0 ? 'left' : 'right'}
               clipLeft={compareMode === 'slider' && k === 1 ? divider * 100 : null} legendRows={compareMode === 'overlay' && k === 0 ? overlayLegend : null} legendHidden={compareMode === 'overlay' && k === 1} graphVersion={applied[side]?.o.version ?? 'v3'} sideTint={compareMode === 'overlay' ? side : ''} {overlayColors} overlayTop={compareMode === 'overlay' && k === 1}
               readonly showFlowmaps={applied[side]?.mode !== 'points'} species={applied[side]?.speciesId ?? ''} ranges={applied[side]?.ranges ?? ''} bind:loading={paneBusy[side]}
-              showArrivals={applied[side]?.o.arrivals ?? false} showCrossings={applied[side]?.o.crossings ?? false}
-              showCrossHeat={applied[side]?.o.heat ?? false} crossMin={applied[side]?.o.crossMin ?? 2} monoFlows={applied[side]?.o.mono ?? false}
-              showFlowNeighbors={applied[side]?.o.neighbors ?? false} flowRadius={applied[side]?.o.radius ?? 20} flowWindow={applied[side]?.o.window ?? 5}
+              showArrivals={showArrivals} showCrossings={showCrossings}
+              showCrossHeat={showCrossHeat} crossMin={crossMin} monoFlows={monoFlows}
+              showFlowNeighbors={showFlowNeighbors} flowRadius={flowRadius} flowWindow={flowWindow}
               syncTransform={k === 0 ? syncB : syncA} onzoomed={t => { if (k === 0) syncA = t; else syncB = t }} />
           </div>
         {/each}
@@ -971,7 +1048,7 @@
             onshow={() => { showSide('A'); showSide('B') }} />
         {:else}
         {#each ['A', 'B'] as side, k (side)}
-          <SideCard advanced={ALL_OPTIONS} versions={graphVersions} {side} where={compareMode === 'slider' ? (k === 0 ? 'left of the bar' : 'right of the bar') : (k === 0 ? 'left map' : 'right map')}
+          <SideCard centered={draft[side].source === 'period'} advanced={ALL_OPTIONS} versions={graphVersions} {side} where={compareMode === 'slider' ? (k === 0 ? 'left of the bar' : 'right of the bar') : (k === 0 ? 'left map' : 'right map')}
             bind:draft={draft[side]} choices={choiceList} speciesList={speciesList} periodLabel={periodText(draft[side].sel)}
             color={sideColor(side)} active={editSide === side} onactivate={() => editSide = side} onuse={() => useForOther(side)} notice={paneNotice[side]}
             dirty={dirty[side]} busy={paneBusy[side] || paneFetch[side]} onshow={() => showSide(side)} />
@@ -980,17 +1057,25 @@
       </div>
     {/if}
     <div class="pane" class:gone={paneMode}>
-    <Carte {dark} compare={false} {compareMode} bind:lassoMode bind:crossPick bind:crossZone {highlightMode} {leftChoice} {rightChoice} {sideLabels} bind:this={carte} bind:view bind:focus bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowProgress bind:flowAllCount bind:flowAllKind bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:editing bind:choiceModified bind:flowNotice neighborMode={voisins} {radius} {windowDays} {refDate} {species}
+    <Carte {dark} compare={false} {compareMode} bind:lassoMode bind:crossPick bind:crossZone {highlightMode} {leftChoice} {rightChoice} {sideLabels} bind:this={carte} bind:view bind:focus bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowProgress bind:flowAllCount bind:flowAllKind bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:blocked={mapBlocked} bind:editing bind:choiceModified bind:flowNotice neighborMode={voisins} {radius} {windowDays} {refDate} {species}
       {showHex} {showFlowmaps} {showArrivals} {showFlowNeighbors} {showCrossings} {showCrossHeat} {crossMin} {monoFlows} {mergeFlows} {flowRadius} {flowWindow} {showTips} {colorBy} {colorValues} {ranges} selectionLabels={selections.map(selectionLabel)} />
     </div>
   </main>
 
-  <section class="heatmap-area" bind:this={heatmapEl} class:shifted={leftReachesHeatmap}>
+  <section class="heatmap-area" bind:this={heatmapEl} class:collapsed={heatmapHidden}>
+    <button class="heatmap-toggle" onclick={toggleHeatmap}
+      title={heatmapHidden ? 'Show the crossings heatmap' : 'Hide the heatmap to give more room to the map'}
+      aria-label={heatmapHidden ? 'Show the heatmap' : 'Hide the heatmap'} aria-expanded={!heatmapHidden}>
+      <svg class="chev" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d={heatmapHidden ? 'M2 9l5-5 5 5' : 'M2 5l5 5 5-5'} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+    </button>
+    <!-- Seule la heatmap est bloquée (jamais la flèche pour la replier) -->
+    <div class:locked={!species || mapBlocked || paneMode} inert={!species || mapBlocked || paneMode}>
     {#if yearsLoaded}
-      <Heatmap {dark} {view} species={paneMode ? draft[editSide].species : species} {yearFirst} {yearLast}
-        selections={paneMode ? draft[editSide].sel : selections} {multiple} marks={paneMarks}
-        onselect={list => { if (paneMode) draft[editSide].sel = list; else selections = list }} />
+      <Heatmap {dark} {view} {species} {yearFirst} {yearLast}
+        {selections} {multiple} marks={paneMarks}
+        onselect={list => { selections = list }} />
     {/if}
+    </div>
   </section>
 </div>
 
@@ -1075,6 +1160,9 @@
   .logos img.marbec {
     height: 76px;
   }
+  .gated { display: flex; flex-direction: column; transition: opacity 0.25s; }
+  .locked { opacity: 0.4; filter: grayscale(1); cursor: not-allowed; }
+  .start-hint { margin: 0.5rem 0; padding: 0.5rem 0.6rem; background: var(--card); border-left: 3px solid var(--flow-accent); font-size: 0.85rem; line-height: 1.3; }
   .left { grid-area: left; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
   .map-area {
     grid-area: map;
@@ -1085,8 +1173,30 @@
     grid-area: heatmap;
     min-width: 0;
   }
-  .heatmap-area { transition: margin-left 0.25s ease; }
-  .heatmap-area.shifted { margin-left: 46px; }
+  /* Repli animé : la hauteur glisse jusqu'à 0 (la carte suit, ligne « 1fr »), la heatmap reste montée pendant l'animation */
+  .heatmap-area { transition: height 0.45s cubic-bezier(0.4, 0, 0.2, 1); position: relative; }
+  /* Rogne la heatmap qui rétrécit, mais laisse dépasser la languette au-dessus */
+  .heatmap-area.collapsed { height: 0 !important; clip-path: inset(-1.2rem 0 0 0); }
+  /* Languette centrée entre la carte et la heatmap (absolue : ne déplace rien) */
+  .heatmap-toggle {
+    position: absolute;
+    top: -1rem;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 5;
+    width: 44px;
+    height: 16px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px 8px 0 0;
+    background: rgba(128, 128, 128, 0.35);
+    color: inherit;
+    cursor: pointer;
+  }
+  .heatmap-toggle:hover { background: rgba(128, 128, 128, 0.6); }
+  .heatmap-toggle svg { width: 12px; height: 12px; transition: transform 0.45s cubic-bezier(0.4, 0, 0.2, 1); }
   .period {
     margin-top: 0.6rem;
     font-size: 0.85rem;
@@ -1200,6 +1310,7 @@
   .stage.stack .pane { position: absolute; inset: 0; }
   /* Cartes empilées : sans « contain », la légende de la carte du dessous peut passer au-dessus de la barre et de l'autre carte */
   .stage :global(.map-wrapper) { contain: none; }
+  .pane.waiting { opacity: 0.4; filter: grayscale(1); }
   .pane { width: 100%; height: 100%; min-width: 0; min-height: 0; position: relative; }
   .pane.gone { display: none; }
   .modes { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; font-size: 0.8rem; }
@@ -1306,6 +1417,13 @@
   .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); }
   .tabs button { flex: 1; padding: 0.35rem 0.2rem; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted); font-size: 0.8rem; cursor: pointer; }
   .tabs button.on { color: var(--text); font-weight: bold; border-bottom-color: var(--flow-accent); }
+  .toggles { display: flex; flex-direction: column; gap: 0.9rem; margin: 0.7rem 0; font-size: 0.82rem; }
+  .toggle-row { display: flex; flex-direction: column; align-items: stretch; gap: 0.4rem; }
+  .toggle-row .toggle-label { font-weight: bold; text-align: center; }
+  .toggle-line { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0.6rem; padding: 0.3rem 0.5rem; background: var(--card); border-radius: 8px; }
+  .toggle-line > span:first-child { text-align: right; }
+  .toggle-line > span { opacity: 0.55; }
+  .toggle-line > span.on { opacity: 1; font-weight: bold; }
   .filters-head { display: flex; align-items: center; justify-content: space-between; }
   .left h2 { margin: 0.1rem 0 0.4rem; }
   .flow-card {

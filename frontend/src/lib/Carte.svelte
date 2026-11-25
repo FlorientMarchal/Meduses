@@ -25,7 +25,7 @@
 
   let { showHex = false, showFlowmaps = false, showArrivals = false, compare = false, compareMode = 'overlay', overlayColors = 'scale', sideTint = '', overlayTop = false, clipLeft = null, highlightMode = false, legendRows = null, legendHidden = false, graphVersion = 'v3', lassoMode = $bindable(false), crossPick = $bindable(false), crossZone = $bindable(null), source = null, legendSide = '', syncTransform = null, onzoomed = null, readonly = false, title = '', leftChoice = -1, rightChoice = -1, sideLabels = ['', ''], showFlowNeighbors = false, dark = false, showCrossings = false, showCrossHeat = false, crossMin = 2, monoFlows = false, mergeFlows = false, flowRadius = 20, flowWindow = 7, showTips = false, colorBy = null, colorValues = [], selectionLabels = [], ranges = '',
       view = $bindable(null), species = '', neighborMode = false, radius = 50, windowDays = 30, refDate = null,
-      focus = $bindable(null), flowList = $bindable([]), candidateCount = $bindable(0), flowTotal = $bindable(0), flowAll = $bindable(false), flowBusy = $bindable(false), flowProgress = $bindable(0), flowAllCount = $bindable(0), choiceList = $bindable([]), activeChoice = $bindable(-1), zoomed = $bindable(false), loading = $bindable(false), editing = $bindable(false), choiceModified = $bindable(false), flowAllKind = $bindable('month'), flowNotice = $bindable('') } = $props()
+      focus = $bindable(null), flowList = $bindable([]), candidateCount = $bindable(0), flowTotal = $bindable(0), flowAll = $bindable(false), flowBusy = $bindable(false), flowProgress = $bindable(0), flowAllCount = $bindable(0), choiceList = $bindable([]), activeChoice = $bindable(-1), zoomed = $bindable(false), loading = $bindable(false), blocked = $bindable(false), editing = $bindable(false), choiceModified = $bindable(false), flowAllKind = $bindable('month'), flowNotice = $bindable('') } = $props()
 
   // Actions appelées depuis le panneau de gauche (App.svelte)
   export function exitFlowmap() { clearFlowmap() }
@@ -74,7 +74,7 @@
     }
   }
   export function resetView() { svg.transition().duration(400).call(zoom.transform, d3.zoomIdentity) }
-  export const MAX_ALL_FLOWMAPS = 300
+  export const MAX_ALL_FLOWMAPS = Infinity
 
   // Flowmaps : numéro de station -> liste de ses flowmaps (observation, date, espèce).
   // Un clic sur la carte propose les flowmaps des stations proches du clic dans un menu (`flowMenu`).
@@ -121,8 +121,8 @@
   }
 
   async function loadCandidates() {
-    pending++
-    try { await loadCandidatesNow() } finally { pending-- }
+    pending++; dataLoads++
+    try { await loadCandidatesNow() } finally { pending--; dataLoads-- }
   }
 
   // Comparaison (curseur ou superposition) : les voisins de chaque côté, d'après les flowmaps de son choix
@@ -195,14 +195,16 @@
     candidateTimer = setTimeout(loadCandidates, 250)
   }
   let flowShown = $state(false)
+  // Observations « Hide » : on ne voit que les stations dont un flowmap est affiché (donc aucune avant d'en afficher un)
+  let hideObs = $derived(showFlowmaps && !neighborMode && !compare && !readonly && !showFlowNeighbors)
   // Les analyses (croisements, arrivées…) sont visibles sur une sélection affichée, ou de chaque côté du curseur
   let analysisShown = $derived(flowShown)
   let flowMaxTime = $state(0)
   let maxCount = $state(0)
 
   async function loadFlowList() {
-    pending++
-    try { await loadFlowListNow() } finally { pending-- }
+    pending++; dataLoads++
+    try { await loadFlowListNow() } finally { pending--; dataLoads-- }
   }
 
   // Tous les flowmaps (toutes périodes) de l'espèce choisie, par station
@@ -288,7 +290,7 @@
     // stations et ses voisins (qui peuvent avoir leur flowmap hors de la période de la heatmap)
     const clickable = new Map()
     if (flowChain.length === 0) {
-      for (const [id, list] of flowByStation) clickable.set(id, list)
+      if (!hideObs) for (const [id, list] of flowByStation) clickable.set(id, list)
     } else {
       for (const id of chainStations) {
         const list = flowByStation.get(id) ?? flowByStationAll.get(id)
@@ -464,9 +466,23 @@
 
   // Nombre de chargements ou de calculs en cours (graphes, voisins, liste des flowmaps, flux) : > 0 = on affiche l'indicateur
   let pending = $state(0)
+  let lastZoomAt = -1e9 // dernier mouvement de zoom ou de déplacement (ms)
+  let dataLoads = $state(0) // chargements de données seulement (pas les redessins du zoom) : ce sont eux qui bloquent la carte
 
   // Mode comparaison : la carte est coupée par une barre ; à gauche les points de la période A, à droite ceux de B
   $effect(() => { loading = pending > 0 })
+  // Chargement un peu long (plus de 300 ms) : la carte est voilée et ses clics sont bloqués (zoom et déplacement restent
+  // possibles) ; les chargements très courts ne font pas clignoter le voile
+  $effect(() => {
+    if (dataLoads > 0 && !readonly && !compare) {
+      // Pas de voile pendant un zoom ou un déplacement (ni juste après) : le redessin qui suit n'est pas un chargement
+      let timer
+      const arm = delay => { timer = setTimeout(() => { if (performance.now() - lastZoomAt > 500) blocked = true; else arm(100) }, delay) }
+      arm(100) // pendant un zoom on réessaie plus tard : si le chargement dure encore, le voile apparaîtra à la fin du geste
+      return () => clearTimeout(timer)
+    }
+    blocked = false
+  })
 
   // Cache des graphes de flowmap (identifiant -> promesse du graphe), partagé par tout le composant : un flowmap n'est
   // chargé et gardé en mémoire qu'une fois, et on jette les plus anciens au-delà de MAX_GRAPHS.
@@ -485,8 +501,8 @@
         return r.json()
       })
       promise.catch(() => graphCache.delete(cacheKey))
-      pending++
-      promise.then(() => { pending-- }, () => { pending-- })
+      pending++; dataLoads++
+      promise.then(() => { pending--; dataLoads-- }, () => { pending--; dataLoads-- })
     }
     graphCache.set(cacheKey, promise)
     if (graphCache.size > MAX_GRAPHS) graphCache.delete(graphCache.keys().next().value)
@@ -1270,25 +1286,27 @@
       .attr('fill-opacity', 0.55)
   }
 
-  async function drawFlowmap() {
-    pending++
+  // `quiet` : simple redessin après un zoom ou un déplacement, qui ne bloque pas la carte
+  async function drawFlowmap(quiet = false) {
+    pending++; if (!quiet) dataLoads++
     try {
-      await drawFlowmapNow()
+      await drawFlowmapNow(quiet)
     } catch (e) {
       console.error(e)
       flowBusy = false
       flowNotice = 'The flowmaps could not be computed'
-    } finally { pending-- }
+    } finally { pending--; if (!quiet) dataLoads-- }
   }
 
-  async function drawFlowmapNow() {
+  async function drawFlowmapNow(quiet = false) {
     const myRequest = ++flowRequest
     chainKeyNow = chainKey()
     if (crossZone && crossZone.chainKey !== chainKeyNow) crossZone = null
     drawArrivals()
     // Même échelle, même taille, mêmes flowmaps qu'au dernier dessin complet : les flux n'ont pas changé, ils ont
     // seulement été déplacés (moveFlowmap les suit), inutile de tout réécrire
-    const merged = mergeFlows && flowChain.length > 1
+    // Vue Heatmap : les croisements se calculent entre les observations séparées, pas sur le graphe regroupé
+    const merged = mergeFlows && !showCrossHeat && flowChain.length > 1
     const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${graphVersion}|${merged ? `M${flowRadius}/${flowWindow}` : ''}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
     if (sig !== '' && sig === lastRenderSig && flowData.length > 0) {
       flowBusy = false
@@ -1312,6 +1330,11 @@
       // Un seul graphe calculé par le pipeline pour toute la sélection (le serveur le garde : la 2e fois est immédiate)
       flowBusy = true
       flowNotice = 'Computing the merged flowmap…'
+      if (!quiet) {
+        // Le calcul ne part que quand on a fini de cliquer : un nouveau clic dans l'attente annule celle-ci
+        await new Promise(r => setTimeout(r, MERGE_DELAY)) // l'attente compte comme un chargement : même voile que le calcul
+        if (myRequest !== flowRequest) return
+      }
       try {
         const entry = await fetchMerged(chain, myRequest)
         if (!entry) return
@@ -1730,6 +1753,7 @@
   // Temps d'arrivée d'un flux (nœud d'arrivée) : seulement pour le flowmap fusionné, dont les flux sont dessinés en dégradé
   const endTime = (entry, f) => entry.times ? entry.offset + (entry.times.get(String(f.points[0].childId)) ?? f.time) : undefined
   const MERGED_THICKEST = 2
+  const MERGE_DELAY = 400 // ms sans nouveau clic avant de lancer le calcul d'un flowmap regroupé
   const mergedMemo = new Map() // clé du serveur -> graphe brut
   async function fetchMerged(chain, request) {
     const records = chain.map(e => e.record)
@@ -1858,7 +1882,7 @@
   let lassoJustDone = false
 
   function lassoStart(event) {
-    if (!(event.shiftKey || lassoMode) || !showFlowmaps || neighborMode || compare || readonly || event.button !== 0) return
+    if (!(event.shiftKey || lassoMode) || !showFlowmaps || neighborMode || compare || readonly || blocked || event.button !== 0) return
     event.stopImmediatePropagation()
     lassoPoints = [d3.pointer(event, svgEl)]
     flowMenu = null
@@ -2018,7 +2042,7 @@
   export function findCrossMax() { selectCrossZone(0, 0, false) }
 
   function onClick(event) {
-    if (lassoJustDone || readonly) return
+    if (lassoJustDone || readonly || blocked) return
     const [mx, my] = d3.pointer(event, svgEl)
     if (crossPick) {
       crossPick = false
@@ -2320,11 +2344,13 @@
         transform = event.transform
         zoomK = event.transform.k
         zoomed = transform.k !== 1 || transform.x !== 0 || transform.y !== 0
+        lastZoomAt = performance.now()
         if (!applyingSync) onzoomed?.({ k: transform.k, x: transform.x, y: transform.y })
         moveFlowmap()
         shiftCanvases()
       })
       .on('end', () => {
+        lastZoomAt = performance.now()
         settleAll() // fin du geste : fond, stations et flux nets
         // Carte qui suit l'autre (côte à côte) : l'autre envoie un geste par mouvement de souris, on attend la fin
         clearTimeout(endTimer)
@@ -2414,6 +2440,7 @@
         if (sx < vb.x0 - r || sx > vb.x1 + r || sy < vb.y0 - r || sy > vb.y1 + r) continue
         // Quand un flowmap est affiché, on ne garde que ses stations, les voisins (candidats) et celles du menu ouvert
         // (dont celle qu'on survole) : les autres ne sont pas dessinées du tout
+        if (hideObs && !chainStations.has(p.d.id) && !menuStations.has(p.d.id) && !(editing && flowByStation.has(p.d.id))) continue
         if (flowChain.length > 0 && !candidates.has(p.d.id) && !chainStations.has(p.d.id) && !menuStations.has(p.d.id) && !(editing && flowByStation.has(p.d.id))) continue
         ctx.globalAlpha = p.faded ? 0.2 : 1
         ctx.fillStyle = p.color
@@ -2469,6 +2496,7 @@
       if (showFlowmaps && !neighborMode && !compare) {
         for (const p of drawn) {
           if (!flowByStation.has(p.d.id) && !chainStations.has(p.d.id)) continue
+          if (hideObs && !chainStations.has(p.d.id) && !(editing && flowByStation.has(p.d.id))) continue
           const sx = transform.x + p.x * transform.k
           const sy = transform.y + p.y * transform.k
           if (sx < vb.x0 - r || sx > vb.x1 + r || sy < vb.y0 - r || sy > vb.y1 + r) continue
@@ -2767,7 +2795,7 @@
   let endTimer
   function afterMove() {
     updateCoast()
-    if (flowChain.length > 0) drawFlowmap()
+    if (flowChain.length > 0) drawFlowmap(true)
     else drawArrivals()
     if (compare) drawSides()
     loadPoints()
@@ -2812,8 +2840,9 @@
   // Fusion en un seul flowmap activée ou désactivée : on recalcule les flux
   $effect(() => {
     mergeFlows
+    showCrossHeat
     // Le regroupement dépend du rayon et de la fenêtre : on attend que le curseur se stabilise avant de recalculer
-    if (mergeFlows) { flowRadius; flowWindow }
+    if (mergeFlows && !showCrossHeat) { flowRadius; flowWindow }
     if (!flowCtx || untrack(() => flowChain.length < 2)) return
     const t = setTimeout(() => untrack(() => drawFlowmap()), 600)
     return () => clearTimeout(t)
@@ -2877,7 +2906,7 @@
   <canvas bind:this={bgEl} style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
   <svg bind:this={svgEl} style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></svg>
   <svg bind:this={analysisSvgEl} class="analysis-svg" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></svg>
-  <canvas bind:this={flowCanvasEl} class="flow-canvas" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
+  <canvas bind:this={flowCanvasEl} class="flow-canvas" style={(clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%);` : '') + (showCrossHeat ? 'visibility: hidden;' : '')}></canvas>
   <!-- Heatmap des croisements : par-dessus les flux (qui gardent leurs couleurs) -->
   <svg bind:this={analysisSvgEl} class="analysis-svg" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></svg>
   <!-- Croisements des flux (tronçons colorés) sur un canvas à part, déplacé par CSS (calque GPU) pendant un zoom ou un déplacement ;
@@ -2918,12 +2947,16 @@
       {/each}
     </div>
   {/if}
-  {#if pending > 0 && !legendSide}
+  {#if blocked}<div class="veil" role="status"><div class="veil-box">
+      <span class="spinner big"></span>
+      Loading…
+    </div></div>{/if}
+  {#if pending > 0 && !legendSide && (readonly || compare)}
     <div class="loading" role="status"><span class="spinner"></span>Loading…</div>
   {/if}
   {#key theme}
   {#if !legendHidden}
-  <div class="legends" class:right={legendSide === 'right'}>
+  <div class="legends" class:right={legendSide === 'right'} class:blocked>
     {#if legendRows}
       <!-- Superposition : une seule légende pour les deux côtés (fournie par l'application) -->
       {#each legendRows as row}
@@ -2983,6 +3016,8 @@
         <span class="title">Stations</span>
         <span class="val"><i class="dot" style="background: {overlayColors === 'duo' ? duoColor(sideTint) : sideColor(sideTint)}"></i>one color for this side</span>
       </div>
+    {:else if flowShown && showCrossHeat}
+      <!-- vue Heatmap : les flowmaps ne sont pas dessinés, seule la légende de la heatmap suit -->
     {:else if flowShown && showCrossings}
       <!-- couleurs des flux = croisements : légende plus bas -->
     {:else if flowShown && monoFlows}
@@ -3206,6 +3241,35 @@
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
     pointer-events: none;
   }
+  /* Voile pendant un chargement : léger, il laisse passer la molette et le glisser (zoom, déplacement) */
+  .veil {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    background: rgba(128, 128, 128, 0.45);
+    backdrop-filter: grayscale(1) blur(1px);
+    cursor: progress;
+    pointer-events: none;
+    animation: veil-in 0.3s ease-out;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .legends.blocked { opacity: 0.4; filter: grayscale(1); transition: opacity 0.3s; }
+  @keyframes veil-in { from { opacity: 0; } to { opacity: 1; } }
+  .veil-box {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 20px;
+    border-radius: 12px;
+    background: var(--overlay-strong);
+    color: var(--text);
+    font-size: 15px;
+    font-weight: bold;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  }
+  .spinner.big { width: 22px; height: 22px; border-width: 3px; }
   .spinner {
     width: 12px;
     height: 12px;

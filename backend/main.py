@@ -1,5 +1,6 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 import mysql.connector
 import h3
 from datetime import date, timedelta
@@ -19,6 +20,7 @@ from pydantic import BaseModel
 
 app = FastAPI()
 
+app.add_middleware(GZipMiddleware, minimum_size=10000)  # les graphes fusionnés pèsent plusieurs Mo en JSON
 app.add_middleware(
     CORSMiddleware,
     # Le serveur de dev Vite peut tourner sur localhost ou 127.0.0.1, sur n'importe quel port (5174 si 5173 est pris…)
@@ -39,13 +41,19 @@ db_config = {
 # Une version existe dès que son dossier contient un index.json : il suffit de déposer le dossier, sans rien modifier ici.
 FLOWMAP_ROOT = Path(__file__).resolve().parent.parent / "flowmap"
 DEFAULT_VERSION = "v3"
+# Barrière terre/mer (flowpat/land.py) : toujours appliquée aux fusions, quelle que soit la version des graphes simples
+# (pour ceux-ci, c'est la version : v4 est calculée avec --avoid-land, v3 sans)
+MERGE_AVOID_LAND = False  # barrière en pause : les fusions sont calculées comme la v3 (sans barrière)
+# Versions proposées dans l'appli (les autres dossiers restent sur le disque mais sont masqués) ; None = toutes
+VISIBLE_VERSIONS = {"v3"}
 
 
 def flowmap_versions():
     found = {}
     for folder in sorted(FLOWMAP_ROOT.glob("pelagia_graphs_v*")):
         found[folder.name.removeprefix("pelagia_graphs_")] = folder
-    return {v: d for v, d in found.items() if (d / "index.json").exists()}
+    return {v: d for v, d in found.items()
+            if (d / "index.json").exists() and (VISIBLE_VERSIONS is None or v in VISIBLE_VERSIONS)}
 
 
 def flowmap_dir(version):
@@ -669,7 +677,7 @@ MULTI_ROOT = FLOWMAP_ROOT / "pelagia_multi"
 # flowpat_multi_obs_app : copie de flowpat_multi_obs (gardé intact) qui accepte la portée spatiale et la fenêtre de temps
 PIPELINE_DIR = Path(os.environ.get("PIPELINE_DIR", Path(__file__).resolve().parent.parent / "flowpat_multi_obs_app"))
 MULTI_OBS_CSV = Path(os.environ.get("MULTI_OBS_CSV", FLOWMAP_ROOT / "pelagia_trajectories.csv"))
-MULTI_MAX_OBSERVATIONS = int(os.environ.get("MULTI_OBS_MAX", "100"))
+MULTI_MAX_OBSERVATIONS = int(os.environ.get("MULTI_OBS_MAX", "100000"))
 multi_jobs = {}  # clé -> {"status": "running" | "error", "message": str}
 multi_lock = threading.Lock()
 multi_slot = threading.Semaphore(1)  # le calcul est lourd : un seul à la fois
@@ -694,10 +702,10 @@ PIPELINE_REVISION = pipeline_revision()
 
 
 def multi_key(records, version, radius, window):
-    return hashlib.sha1(f"{PIPELINE_REVISION}|{version}|{radius:g}|{window:g}|{','.join(sorted(records))}".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{PIPELINE_REVISION}|land={MERGE_AVOID_LAND}|{version}|{radius:g}|{window:g}|{','.join(sorted(records))}".encode()).hexdigest()[:16]
 
 
-def run_multi_obs(key, records, radius, window):
+def run_multi_obs(key, records, radius, window, avoid_land=False):
     """Lance multi_obs.py dans un dossier de travail à part et range le graphe obtenu dans le cache."""
     work = MULTI_ROOT / f"{key}.work"
     try:
@@ -713,7 +721,7 @@ def run_multi_obs(key, records, radius, window):
             done = subprocess.run(
                 [os.environ.get("MULTI_OBS_PYTHON", sys.executable), str(script), str(MULTI_OBS_CSV),
                  "--ids-file", str(work / "ids.txt"), "-o", str(work), "--name", "merged", "--no-svg",
-                 "--bandwidth-km", f"{radius:g}", "--time-window", f"{window:g}"],
+                 "--bandwidth-km", f"{radius:g}", "--time-window", f"{window:g}", *(["--avoid-land"] if avoid_land else [])],
                 cwd=work, capture_output=True, text=True,
                 timeout=int(os.environ.get("MULTI_OBS_TIMEOUT", "1800"))
             )
@@ -756,7 +764,7 @@ def flowmap_merge(req: MergeRequest):
         job = multi_jobs.get(key)
         if job is None or job["status"] == "error":  # une erreur précédente peut être réessayée
             multi_jobs[key] = {"status": "running", "message": ""}
-            threading.Thread(target=run_multi_obs, args=(key, records, req.radius, req.window), daemon=True).start()
+            threading.Thread(target=run_multi_obs, args=(key, records, req.radius, req.window, MERGE_AVOID_LAND), daemon=True).start()
     return {"key": key, "status": "running"}
 
 
@@ -780,7 +788,7 @@ def flowmap_merge_graph(key: str):
     path = MULTI_ROOT / key / "graph.json"
     if not path.exists():
         raise HTTPException(status_code=404, detail="graphe pas encore prêt")
-    return json.loads(path.read_text())
+    return Response(path.read_bytes(), media_type="application/json")  # déjà du JSON : inutile de le relire puis de le réécrire
 
 
 

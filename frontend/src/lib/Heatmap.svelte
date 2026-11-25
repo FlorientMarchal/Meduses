@@ -8,7 +8,9 @@
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
   const CELL_W = 12
-  const LEFT = 0
+  // Colonne des noms de mois (en pixels écran) : elle fait partie de la largeur de la heatmap, donc elle ne dépasse plus
+  // à gauche de la carte. Le dessin garde ses unités : LEFT = LABEL_PX converti en unités du dessin
+  const LABEL_PX = 46
 
   let { selections, multiple, onselect, view = null, species = '', yearFirst, yearLast, dark = false, marks = [] } = $props()
 
@@ -112,6 +114,7 @@
   // que les textes du panneau de gauche (16 px), on convertit cette taille en unités du dessin
   const TEXT_PX = 16
   let unitPx = $state(3.5)
+  let LEFT = $derived(LABEL_PX / unitPx)
 
   // Hauteur d'une ligne de mois : au moins MIN_ROW_PX pixels, même quand la heatmap est étroite
   // (sinon elle s'écrase, car son dessin garde les mêmes proportions que sa largeur)
@@ -119,7 +122,7 @@
   const MIN_ROW_PX = 14
   const BIG_ROW_PX = 20
   let rowPx = $derived.by(() => {
-    const widthPx = unitPx * (years.length * CELL_W) // largeur de la heatmap
+    const widthPx = unitPx * (years.length * CELL_W) + LABEL_PX // largeur de la heatmap
     const big = Math.min(1, Math.max(0, (widthPx - 1100) / 300)) // 0 en dessous de 1100 px, 1 à partir de 1400 px
     return MIN_ROW_PX + (BIG_ROW_PX - MIN_ROW_PX) * big
   })
@@ -130,13 +133,19 @@
   // Étiquettes : on n'affiche que celles qui tiennent (un mois / une année sur N selon la largeur disponible)
   // jamais moins d'un mois sur deux
   let monthStep = $derived(Math.min(2, Math.max(1, Math.ceil(TEXT_PX * 1.2 / (cellH * unitPx)))))
-  let yearStep = $derived(Math.max(1, Math.ceil(TEXT_PX * 3.1 / (CELL_W * unitPx))))
+  // Années : une étiquette (« 2024 » ≈ 3 × TEXT_PX de large) doit tenir dans ses N colonnes. On compte à partir de la dernière
+  // année, qui est donc toujours affichée, et les autres sont régulièrement espacées
+  let yearStep = $derived(Math.max(1, Math.ceil(TEXT_PX * 3 / (CELL_W * unitPx))))
+  let showYear = $derived.by(() => {
+    const step = yearStep
+    return year => (yearLast - year) % step === 0
+  })
 
   $effect(() => {
     if (!svgEl) return
     const update = () => {
       const w = svgEl.getBoundingClientRect().width
-      if (w > 0) unitPx = w / svgEl.viewBox.baseVal.width
+      if (w > LABEL_PX) unitPx = (w - LABEL_PX) / (years.length * CELL_W)
     }
     update()
     const observer = new ResizeObserver(update)
@@ -277,7 +286,7 @@
         fill-opacity={lit.length === 0 || lit.some(r => year >= r.y1 && year <= r.y2) ? 1 : 0.25}
       />
 
-      {#if year % yearStep === 0 || year === hoverYear}
+      {#if year === hoverYear || (showYear(year) && (hoverYear === null || Math.abs(year - hoverYear) >= yearStep))}
         <text x={LEFT + i * CELL_W + (CELL_W - 0.5) / 2} y={yearRow + cellH + 8} text-anchor="middle"
           class:hover={year === hoverYear}>{year}</text>
       {/if}

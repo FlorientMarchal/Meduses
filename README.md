@@ -67,6 +67,11 @@ npm run dev                        # http://localhost:5173
 
 `npm run build` produces the static site in `frontend/dist/`.
 
+## Deployment
+
+A ready-to-use Docker setup (nginx + API + MySQL) is provided: `docker compose up -d --build`, then open
+http://localhost:8080. See [deploy/README.md](deploy/README.md).
+
 ## Notes
 
 - Flowmaps are computed in the browser (Web Workers) from the JSON graphs: the first display of a whole month can
