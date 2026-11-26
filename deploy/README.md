@@ -14,7 +14,7 @@ Le premier démarrage importe la base (`deploy/db/`) : compter 1 à 2 minutes. P
 | Service | Rôle |
 |---|---|
 | `web` | nginx : sert le site statique (`frontend/dist`) et redirige `/api/` vers l'API (même origine, donc pas de CORS) |
-| `api` | FastAPI/uvicorn (`backend/main.py`) avec les graphes `flowmap/pelagia_graphs_v2…v4` |
+| `api` | FastAPI/uvicorn (`backend/main.py`) avec les graphes `flowmap/pelagia_graphs_v3` |
 | `db` | MySQL 8, base `meduses` (schéma + données importés depuis `deploy/db/`) |
 
 Le backend cherche MySQL sur `127.0.0.1:8889` (en dur dans `main.py`). Pour ne pas toucher au code, `api` partage le

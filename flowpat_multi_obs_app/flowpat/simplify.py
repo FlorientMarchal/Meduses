@@ -5,7 +5,7 @@ collapse onto one flow while the main flows stay in place:
 
 - only intermediate nodes merge: start and end nodes are the places where trajectories start and end;
 - nodes are visited lightest first; a node crossed by w trajectories may join the nearest intermediate node of the
-  same category crossed by at least as many, within radius(w) = max_radius_km * (1 - w / (frozen_share * N)) km and
+  crossed by at least as many, within radius(w) = max_radius_km * (1 - w / (frozen_share * N)) km and
   max_dt time units (N: all trajectories). Nodes crossed by frozen_share * N trajectories or more never move;
 - no chaining: a node that has absorbed others is never absorbed itself, and nodes only join nodes that have not
   been absorbed, so no point moves more than the radius;
@@ -14,7 +14,7 @@ collapse onto one flow while the main flows stay in place:
   node, edge weights the trajectories taking each step (flow conservation holds), and merged nodes sit at the mean
   of their points.
 
-Input and output are the graph dictionaries of ``export.graph_to_dict`` ({meta, nodes, edges, paths}).
+Input and output are the graph dictionaries of ``graph.graph_to_dict`` ({meta, nodes, edges, paths}).
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ import math
 import numpy as np
 
 KM_PER_DEGREE = 111.2
-DEFAULTS = {"max_radius_km": 60.0, "frozen_share": 0.5, "max_dt": 6.0}
 
 
 def simplify_graph(graph: dict, max_radius_km: float = 60.0, frozen_share: float = 0.5, max_dt: float = 6.0) -> dict:
@@ -43,7 +42,6 @@ def simplify_graph(graph: dict, max_radius_km: float = 60.0, frozen_share: float
     x, y = lon * cos0 * KM_PER_DEGREE, lat * KM_PER_DEGREE
     w = np.array([node["trajectories"] for node in nodes], float)
     time = np.array([node["time"] for node in nodes], float)
-    category = np.array([str(node["category"]) for node in nodes], dtype=object)
     intermediate = np.array([node["role"] == "intermediate" for node in nodes])
     frozen = frozen_share * total
     radius = max_radius_km * np.clip(1 - w / frozen, 0, 1) if frozen > 0 else np.zeros(n)
@@ -66,12 +64,11 @@ def simplify_graph(graph: dict, max_radius_km: float = 60.0, frozen_share: float
             stack.extend(successors[a])
         return False
 
-    merges = 0
     for v in sorted(range(n), key=lambda i: (w[i], i)):  # lightest first
         if anchor[v] or radius[v] <= 0 or not intermediate[v]:
             continue
         d = np.hypot(x - x[v], y - y[v])
-        ok = ((parent == np.arange(n)) & (w >= w[v]) & intermediate & (category == category[v])
+        ok = ((parent == np.arange(n)) & (w >= w[v]) & intermediate
               & (np.abs(time - time[v]) <= max_dt) & (d <= radius[v]))
         ok[v] = False
         candidates = np.flatnonzero(ok)
@@ -83,14 +80,12 @@ def simplify_graph(graph: dict, max_radius_km: float = 60.0, frozen_share: float
             parent[v] = u  # v is no anchor: no other node points to it
             successors[u] |= successors[v]
             anchor[u] = True
-            merges += 1
             break
     merged = [nodes[parent[i]]["id"] for i in range(n)]
-    return _rebuild(graph, merged, {"maxRadiusKm": max_radius_km, "frozenShare": frozen_share, "maxDt": max_dt,
-                                    "merges": merges, "nodesBefore": n, "edgesBefore": len(graph["edges"])})
+    return _rebuild(graph, merged)
 
 
-def _rebuild(graph: dict, merged: list, log: dict) -> dict:
+def _rebuild(graph: dict, merged: list) -> dict:
     """The graph after merging: the id of node i becomes ``merged[i]``, the id of the node it joined."""
     total = graph["meta"]["trajectories"]
     target = {node["id"]: merged[i] for i, node in enumerate(graph["nodes"])}
@@ -119,11 +114,10 @@ def _rebuild(graph: dict, merged: list, log: dict) -> dict:
 
     nodes = [
         {"id": node_id, "lat": g["lat"] / g["points"], "lon": g["lon"] / g["points"], "time": g["time"] / g["points"],
-         "role": g["node"]["role"], "category": g["node"]["category"], "trajectories": crossings.get(node_id, 0),
+         "role": g["node"]["role"], "trajectories": crossings.get(node_id, 0),
          "weight": crossings.get(node_id, 0) / total, "points": g["points"]}
         for node_id, g in groups.items()
     ]
     edges = [{"source": a, "target": b, "trajectories": count, "weight": count / total}
              for (a, b), count in steps.items()]
-    return {"meta": {**graph["meta"], "simplification": {**log, "nodes": len(nodes), "edges": len(edges)}},
-            "nodes": nodes, "edges": edges, "paths": paths}
+    return {"meta": graph["meta"], "nodes": nodes, "edges": edges, "paths": paths}

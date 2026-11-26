@@ -1,7 +1,7 @@
 <script>
   import * as d3 from 'd3'
   import { API_URL } from './config.js'
-  import { NO_DATA, heatCountScale, heatCountGradient, setDark } from './colors.js'
+  import { heatCountScale, heatCountGradient } from './colors.js'
 
   const API = API_URL
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -10,7 +10,7 @@
   const CELL_W = 12
   const LABEL_PX = 46
 
-  let { selections, onselect, view = null, species = '', yearFirst, yearLast, dark = false } = $props()
+  let { selections, onselect, view = null, species = '', yearFirst, yearLast } = $props()
 
   let years = $derived(d3.range(yearFirst, yearLast + 1))
   let counts = $state({})
@@ -21,9 +21,8 @@
 
   let monthMax = $state(0)
   let yearMax = $state(0)
-  let theme = $derived.by(() => { setDark(dark); return dark })
-  let monthColor = $derived.by(() => { theme; return heatCountScale(monthMax) })
-  let yearColor = $derived.by(() => { theme; return heatCountScale(yearMax) })
+  let monthColor = $derived(heatCountScale(monthMax))
+  let yearColor = $derived(heatCountScale(yearMax))
 
   let request = 0
 
@@ -60,12 +59,12 @@
 
   function cellColor(year, m) {
     const n = counts[`${year}-${m}`]
-    return n ? monthColor(n) : (theme, NO_DATA)
+    return n ? monthColor(n) : 'var(--nodata)'
   }
 
   function yearCellColor(year) {
     const n = yearCounts[year]
-    return n ? yearColor(n) : (theme, NO_DATA)
+    return n ? yearColor(n) : 'var(--nodata)'
   }
 
   let anchorYear = $state(null)
@@ -289,7 +288,7 @@
   <div class="legend">
     <span class="swatch"><i class="empty"></i>No data</span>
     <span>0</span>
-    <div class="bar" style="background: {(theme, heatCountGradient())}"></div>
+    <div class="bar" style="background: {heatCountGradient()}"></div>
     <span>{monthMax} obs. / month · {yearMax} obs. / year</span>
   </div>
 </div>

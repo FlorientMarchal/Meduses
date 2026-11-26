@@ -1,29 +1,5 @@
-// Algorithm to create trajectories from Directed Acyclic Graph (DAG) nodes
-
-// import all geometry functions from geometryUtils.js
-
-import {
-  getChildrenById,
-  getParentsById,
-} from './utils/graphUtils.js';
-
-import { workerPool } from './poolInstance.js'; // We'll make this in the next step
-
-async function createPoints(
-  currentNode, key, widthFactor
-) {
-  // Split the 360° loop into chunks equal to pool size
-  const poolSize = workerPool.workers.length;
-  const chunkSize = Math.ceil(360 / poolSize);
-
-  // Les nœuds ont déjà été envoyés aux workers (voir createControlPoints) : on ne passe que l'identifiant du nœud
-  let results = await workerPool.runTask({
-        key, currentNodeId: currentNode.id, widthFactor,
-        poolSize,
-        chunkSize
-      });
-  return results;
-  }
+// Flow geometry of a DAG: one trajectory (4 points of a cubic Bézier curve) per edge
+import { workerPool } from './poolInstance.js';
 
 let datasetCounter = 0;
 
@@ -61,10 +37,6 @@ function createTrajectories(nodes, points){
         weight: node.children[childId],
         time: node.time
       };
-      // check if node has category
-      if(node.category){
-        trajectory.category = node.category;
-      }
       trajectories.push(trajectory);
     });
   });
@@ -73,7 +45,6 @@ function createTrajectories(nodes, points){
 
 async function createControlPoints(nodes, widthFactor){
   // create a copy of nodes as Array
-  let radiusFactor = 0.2;
   let nodesArray = Object.values(nodes);
   nodesArray.forEach(node => {
       node.weight = node.weight * widthFactor;

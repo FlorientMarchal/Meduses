@@ -3,7 +3,6 @@ import * as d3 from 'd3'
 let dark = false
 
 const LIGHT = {
-  noData: '#eeeeee',
   fadedPoint: '#888',
   pointStroke: 'rgba(40, 40, 40, 0.45)',
   refStroke: '#000',
@@ -16,7 +15,6 @@ const LIGHT = {
 }
 
 const DARK = {
-  noData: '#2f4256',
   fadedPoint: '#5d7388',
   pointStroke: 'rgba(15, 25, 35, 0.6)',
   refStroke: '#e7eef5',
@@ -28,7 +26,6 @@ const DARK = {
   },
 }
 
-export let NO_DATA = LIGHT.noData
 export let FADED_POINT = LIGHT.fadedPoint
 export let POINT_STROKE = LIGHT.pointStroke
 export let REF_STROKE = LIGHT.refStroke
@@ -38,7 +35,6 @@ export const MAP = { ...LIGHT.map }
 export function setDark(value) {
   dark = !!value
   const t = dark ? DARK : LIGHT
-  NO_DATA = t.noData
   FADED_POINT = t.fadedPoint
   POINT_STROKE = t.pointStroke
   REF_STROKE = t.refStroke

@@ -42,8 +42,8 @@ MULTI_DIR = FLOWMAP_DIR / "pelagia_multi"
 PIPELINE_SCRIPT = BASE_DIR / "flowpat_multi_obs_app" / "multi_obs.py"
 TRAJECTORIES_CSV = FLOWMAP_DIR / "pelagia_trajectories.csv"
 
-VERSIONS = ["v3"]
-DEFAULT_VERSION = "v3"
+GRAPHS_NAME = "v3"
+GRAPHS_DIR = FLOWMAP_DIR / f"pelagia_graphs_{GRAPHS_NAME}"
 MAX_MERGE = 300
 
 data = None
@@ -286,27 +286,20 @@ def stations_in_box(lat_max, lon_min, lat_min, lon_max, res=None, exact=False):
     return result
 
 
-def flowmap_dir(version):
-    if version not in VERSIONS:
-        raise HTTPException(status_code=400, detail="version de graphes inconnue")
-    return FLOWMAP_DIR / f"pelagia_graphs_{version}"
-
-
-@lru_cache(maxsize=4)
-def flowmap_records(version=DEFAULT_VERSION):
-    folder = flowmap_dir(version)
-    index = json.loads((folder / "index.json").read_text())
+@lru_cache(maxsize=1)
+def flowmap_records():
+    index = json.loads((GRAPHS_DIR / "index.json").read_text())
     records = []
     for g in index["graphs"]:
         record = g["group"]["observation_id"]
-        if (folder / f"pelagia_{record}.json").exists():
+        if (GRAPHS_DIR / f"pelagia_{record}.json").exists():
             records.append(record)
     return records
 
 
-@lru_cache(maxsize=4)
-def flowmap_observations(version=DEFAULT_VERSION):
-    records = flowmap_records(version)
+@lru_cache(maxsize=1)
+def flowmap_observations():
+    records = flowmap_records()
     marks = ",".join(["%s"] * len(records))
     return query(
         "SELECT record_id, station_id, fieldwork_year, fieldwork_month, fieldwork_day, worms_id "
@@ -316,22 +309,22 @@ def flowmap_observations(version=DEFAULT_VERSION):
 
 
 @lru_cache(maxsize=256)
-def read_graph(record, version=DEFAULT_VERSION):
-    return json.loads((flowmap_dir(version) / f"pelagia_{record}.json").read_text())
+def read_graph(record):
+    return json.loads((GRAPHS_DIR / f"pelagia_{record}.json").read_text())
 
 
-def check_record(record, version):
-    if record not in flowmap_records(version):
+def check_record(record):
+    if record not in flowmap_records():
         raise HTTPException(status_code=404, detail="flowmap inconnu")
 
 
 @app.get("/api/flowmaps")
-def flowmaps(ranges: str = "", species: str = "", version: str = DEFAULT_VERSION):
+def flowmaps(ranges: str = "", species: str = ""):
     d = load_data()
     f = make_filters(ranges=ranges, species=species)
 
     result = []
-    for record_id, station_id, year, month, day, worms_id in flowmap_observations(version):
+    for record_id, station_id, year, month, day, worms_id in flowmap_observations():
         if station_id not in d["numbers"]:
             continue
         o = {"year": year, "month": month, "date": None, "species": str(worms_id)}
@@ -354,13 +347,13 @@ def flowmaps(ranges: str = "", species: str = "", version: str = DEFAULT_VERSION
 
 
 @app.get("/api/flowmap/{record}")
-def flowmap(record: str, version: str = DEFAULT_VERSION):
-    check_record(record, version)
-    return read_graph(record, version)
+def flowmap(record: str):
+    check_record(record)
+    return read_graph(record)
 
 
 @lru_cache(maxsize=1024)
-def compute_flowmap_candidates(record, radius, window, species, version):
+def compute_flowmap_candidates(record, radius, window, species):
     rows = query(
         "SELECT fieldwork_year, fieldwork_month, fieldwork_day, station_id, worms_id FROM Observation "
         "WHERE presence_absence = 1 AND record_id = %s",
@@ -372,7 +365,7 @@ def compute_flowmap_candidates(record, radius, window, species, version):
 
     d = load_data()
     best = {}
-    for node in read_graph(record, version)["nodes"]:
+    for node in read_graph(record)["nodes"]:
         if node["time"] <= 0:
             continue
         target = origin_date - timedelta(days=round(node["time"]))
@@ -404,9 +397,9 @@ def compute_flowmap_candidates(record, radius, window, species, version):
 
 
 @app.get("/api/flowmap/{record}/candidates")
-def flowmap_candidates(record: str, radius: float = 20, window: int = 7, species: str = "", version: str = DEFAULT_VERSION):
-    check_record(record, version)
-    return compute_flowmap_candidates(record, radius, window, species, version)
+def flowmap_candidates(record: str, radius: float = 20, window: int = 7, species: str = ""):
+    check_record(record)
+    return compute_flowmap_candidates(record, radius, window, species)
 
 
 @app.get("/api/years")
@@ -481,13 +474,12 @@ def stations(res: int, lat_max: float, lon_min: float, lat_min: float, lon_max: 
 
 class MergeRequest(BaseModel):
     records: list[str]
-    version: str = DEFAULT_VERSION
     radius: float = 20
     window: float = 1.8
 
 
-def merge_key(records, version, radius, window):
-    text = f"{version}|{radius:g}|{window:g}|{','.join(records)}"
+def merge_key(records, radius, window):
+    text = f"{GRAPHS_NAME}|{radius:g}|{window:g}|{','.join(records)}"
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
@@ -504,7 +496,7 @@ def run_merge(key, records, radius, window):
         (work / "ids.txt").write_text("\n".join(records) + "\n")
 
         command = [sys.executable, str(PIPELINE_SCRIPT), str(TRAJECTORIES_CSV),
-                   "--ids-file", str(work / "ids.txt"), "-o", str(work), "--name", "merged", "--no-svg",
+                   "--ids-file", str(work / "ids.txt"), "-o", str(work), "--name", "merged",
                    "--bandwidth-km", f"{radius:g}", "--time-window", f"{window:g}"]
 
         with compute_lock:
@@ -512,13 +504,9 @@ def run_merge(key, records, radius, window):
         if done.returncode != 0:
             raise RuntimeError((done.stderr or done.stdout or "multi_obs.py a échoué").strip()[-300:])
 
-        graph = json.loads((work / "merged_flowmap.json").read_text())["graph"]
-        graph.pop("paths", None)
-
         target = MULTI_DIR / key
         target.mkdir(parents=True, exist_ok=True)
-        (target / "graph.json").write_text(json.dumps(graph))
-        (target / "observations.txt").write_text("\n".join(records) + "\n")
+        shutil.move(work / "merged.json", target / "graph.json")
         with jobs_lock:
             merge_jobs.pop(key, None)
     except Exception as e:
@@ -535,7 +523,7 @@ def check_key(key):
 
 @app.post("/api/flowmap-merge")
 def flowmap_merge(req: MergeRequest):
-    known = flowmap_records(req.version)
+    known = flowmap_records()
     records = sorted(set(req.records))
     if len(records) < 2:
         raise HTTPException(status_code=400, detail="au moins deux observations")
@@ -547,7 +535,7 @@ def flowmap_merge(req: MergeRequest):
     if not (1 <= req.radius <= 200 and 0.2 <= req.window <= 30):
         raise HTTPException(status_code=400, detail="portée ou fenêtre hors limites")
 
-    key = merge_key(records, req.version, req.radius, req.window)
+    key = merge_key(records, req.radius, req.window)
     if (MULTI_DIR / key / "graph.json").exists():
         return {"key": key, "status": "done"}
 

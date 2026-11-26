@@ -12,7 +12,7 @@ the other flows at each node. It has no dependency on D3 or on any rendering cod
 | `graphFormat.js` | `toNodeDict`: pipeline JSON → node dictionary used by the layout |
 | `layoutComputation.js` | `computeFlowMap`, `adjustControlPointDistance` |
 | `worker.js` | Per-node anchor/control-point computation (runs in Web Workers) |
-| `workerPool.js`, `poolInstance.js` | Pool of 3 module workers, created when the module is imported |
+| `workerPool.js`, `poolInstance.js` | Pool of 12 module workers, created when the module is imported |
 | `utils/` | Geometry and graph helpers |
 
 ## Requirements
@@ -27,7 +27,7 @@ the other flows at each node. It has no dependency on D3 or on any rendering cod
 ```js
 import { toNodeDict, computeFlowMap, adjustControlPointDistance } from './layout/index.js';
 
-const graph = await (await fetch('sample/pelagia_Jellyfish_record_189245.json')).json();   // sample graph shipped with the archive
+const graph = await (await fetch('pelagia_Jellyfish_record_189245.json')).json();   // a graph written by the pipeline
 const nodes = toNodeDict(graph);
 
 // 1. Project every node to screen coordinates BEFORE the layout:
@@ -59,16 +59,13 @@ The graph JSON written by the pipeline:
   "meta":  { "name": "pelagia_Jellyfish_record_189245",
              "group": { "observation_id": "Jellyfish_record_189245" }, "trajectories": 100, ... },
   "nodes": [ { "id": 0, "lat": 43.1, "lon": 5.2, "time": 0.0, "role": "start",
-               "category": "all", "trajectories": 100, "weight": 1.0 } ],
-  "edges": [ { "source": 0, "target": 1, "trajectories": 12, "weight": 0.12 } ],
-  "paths": { "0": [0, 1, 7, 31], ... }
+               "trajectories": 100, "weight": 1.0 } ],
+  "edges": [ { "source": 0, "target": 1, "trajectories": 12, "weight": 0.12 } ]
 }
 ```
 
 `role` is `start`, `intermediate` or `end`; `weight` is the share of all trajectories.
-`paths` maps each trajectory id to the node ids it traverses, in order; the layout does
-not use it.
-`toNodeDict` turns it into `{ "<id>": { id, lat, lon, time, weight, category, role,
+`toNodeDict` turns it into `{ "<id>": { id, lat, lon, time, weight, role,
 children: { "<id>": weight }, parents: { "<id>": weight } } }`.
 
 ## Output
@@ -79,8 +76,7 @@ children: { "<id>": weight }, parents: { "<id>": weight } } }`.
 {
   points: [departureAnchor, departureControl, arrivalControl, arrivalAnchor],
   weight,     // edge weight * widthFactor: the stroke width in pixels
-  time,       // time of the source node
-  category    // category of the source node
+  time        // time of the source node
 }
 ```
 

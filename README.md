@@ -31,8 +31,9 @@ LIRMM / MARBEC project.
 |---|---|
 | `frontend/` | User interface: Svelte 5 + d3 + Vite. `src/App.svelte` (panel and comparison), `src/lib/Carte.svelte` (map, flows, heatmap of crossings), `src/lib/exportMap.js` (export), `src/lib/colors.js` (light / dark palettes) |
 | `backend/` | FastAPI API (`main.py`) and the script importing the observations into MySQL with H3 cell computation (`calcul_h3.py`) |
-| `flowmap/` | `flowpat-layout` library (flow computation) and precomputed graphs `pelagia_graphs_v3/` (one JSON per observation). **Do not modify.** |
-| `data/` | Logos and the observations source file (`BD_Cnidaria_Ctenophora.csv`, not versioned) |
+| `flowmap/` | `flowpat-layout` library (flow computation in the browser) and precomputed graphs `pelagia_graphs_v3/` (one JSON per observation) |
+| `flowpat_multi_obs_app/` | Python pipeline (trajectories → graph): merges several observations on demand for the server, and regenerates the single graphs (`batch_single.py`) |
+| `data/` | The observations source file (`BD_Cnidaria_Ctenophora.csv`, not versioned) |
 
 ## Installation
 

@@ -10,9 +10,7 @@ COPY flowpat_multi_obs_app/requirements.txt /tmp/requirements-merge.txt
 RUN if [ "$WITH_MERGE" = "1" ]; then pip install --no-cache-dir -r /tmp/requirements-merge.txt; fi
 COPY backend backend
 COPY flowpat_multi_obs_app flowpat_multi_obs_app
-COPY flowmap/pelagia_graphs_v2 flowmap/pelagia_graphs_v2
 COPY flowmap/pelagia_graphs_v3 flowmap/pelagia_graphs_v3
-COPY flowmap/pelagia_graphs_v4 flowmap/pelagia_graphs_v4
 RUN useradd -r app && mkdir -p flowmap/pelagia_multi && chown -R app /app/flowmap/pelagia_multi
 USER app
 WORKDIR /app/backend

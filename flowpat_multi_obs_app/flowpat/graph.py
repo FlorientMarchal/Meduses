@@ -3,8 +3,7 @@
 Each trajectory becomes the sequence of clusters it visits (consecutive repeats
 collapsed); each step of that sequence is an edge. Edge weights count the
 trajectories that take them, node weights the trajectories that pass through.
-The node sequence of every trajectory is kept in ``FlowGraph.paths``, and the
-node of every point in ``FlowGraph.point_nodes``.
+The node sequence of every trajectory is kept in ``FlowGraph.paths``.
 
 Nodes have a role: ``start`` (the first points of trajectories starting at the
 same place), ``end`` (the last points of trajectories ending at the same place)
@@ -35,12 +34,11 @@ START, END = "start", "end"
 
 @dataclass
 class FlowGraph:
-    nodes: pd.DataFrame  # id, lat, lon, time, role, category, trajectories, points
+    nodes: pd.DataFrame  # id, lat, lon, time, role, trajectories, points
     edges: pd.DataFrame  # source, target, trajectories
     n_trajectories: int
     merged_cycles: int
     paths: dict  # traj_id -> list of node ids visited, in order (repeats collapsed)
-    point_nodes: pd.Series  # node id of every point, indexed like the points given to build_graph
 
 
 def build_graph(points: pd.DataFrame) -> FlowGraph:
@@ -58,7 +56,6 @@ def build_graph(points: pd.DataFrame) -> FlowGraph:
             time=("time", "mean"),
             role=("role", "first"),
             n_roles=("role", "nunique"),
-            category=("category", "first"),
             trajectories=("traj_id", "nunique"),
             points=("traj_id", "size"),
         )
@@ -73,7 +70,7 @@ def build_graph(points: pd.DataFrame) -> FlowGraph:
     steps = _path_steps(points, path)
     edges = steps.groupby(["source", "target"]).size().rename("trajectories").reset_index()
     paths = {traj_id: clusters.tolist() for traj_id, clusters in path.groupby("traj_id", sort=True)["cluster"]}
-    return FlowGraph(nodes, edges, int(points["traj_id"].nunique()), merged_cycles, paths, points["cluster"].rename("node"))
+    return FlowGraph(nodes, edges, int(points["traj_id"].nunique()), merged_cycles, paths)
 
 
 def validate(graph: FlowGraph) -> None:
@@ -172,3 +169,33 @@ def _renumber_clusters(points: pd.DataFrame) -> pd.DataFrame:
     points = points.copy()
     points["cluster"] = points["cluster"].map(mapping).astype(int)
     return points
+
+
+def graph_to_dict(graph: FlowGraph) -> dict:
+    """The graph as plain data: ``nodes`` (``weight`` is the share of all trajectories), ``edges`` and ``paths``
+    (the node sequence of each trajectory)."""
+    total = graph.n_trajectories
+    nodes = [
+        {
+            "id": int(row.id),
+            "lat": round(float(row.lat), 6),
+            "lon": round(float(row.lon), 6),
+            "time": round(float(row.time), 4),
+            "role": row.role,
+            "trajectories": int(row.trajectories),
+            "weight": row.trajectories / total,
+            "points": int(row.points),
+        }
+        for row in graph.nodes.itertuples(index=False)
+    ]
+    edges = [
+        {
+            "source": int(row.source),
+            "target": int(row.target),
+            "trajectories": int(row.trajectories),
+            "weight": row.trajectories / total,
+        }
+        for row in graph.edges.itertuples(index=False)
+    ]
+    paths = {str(traj_id): [int(node) for node in path] for traj_id, path in graph.paths.items()}
+    return {"meta": {"trajectories": total}, "nodes": nodes, "edges": edges, "paths": paths}

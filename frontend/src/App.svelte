@@ -542,7 +542,7 @@
     </button>
     <div class:locked={!species || mapBlocked || compare} inert={!species || mapBlocked || compare}>
     {#if yearsLoaded}
-      <Heatmap {dark} {view} {species} {yearFirst} {yearLast} {selections} onselect={list => { selections = list }} />
+      <Heatmap {view} {species} {yearFirst} {yearLast} {selections} onselect={list => { selections = list }} />
     {/if}
     </div>
   </section>

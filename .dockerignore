@@ -6,5 +6,4 @@ frontend/dist
 data
 flowmap/pelagia_trajectories.csv
 flowmap/pelagia_multi
-flowmap/flowpat-layout.zip
 **/.DS_Store

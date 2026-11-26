@@ -1,8 +1,6 @@
 // workerPool.js
 export class WorkerPool {
-  constructor(scriptURL, size = 8) {
-    size = 12
-  // constructor(scriptURL, size = navigator.hardwareConcurrency) {
+  constructor(scriptURL, size) {
     this.workers = [];
     this.queue = [];
     this.idleWorkers = [];

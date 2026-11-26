@@ -1,34 +1,22 @@
 """Clustering of trajectory points.
 
-Trajectories are first bundled (force-based, see ``bundling.py``), then clusters are
-read off the bundled points inside each time window of ``time_window`` time units: a
-cover by balls of radius ``readoff_km`` (h/2 by default), then clusters whose centroids
-are within ``merge_km`` (h by default) merge, complete linkage.
-The bundled positions replace the original ones. Points are first inserted along
-the bundled trajectories (``densify_km``, h/4 by default), so that a fast trajectory
-sampled on both sides of a cluster still crosses it. With ``merge_dt``, clusters that a
-window boundary split merge again. Points are clustered on their heading too
-(``heading_km``, h by default; that of the original trajectories, which bundling also
-uses), so flows crossing or running against each other keep apart even when time
-does not separate them. h is the bundling bandwidth.
+Trajectories are first bundled (``bundling.py``), then clusters are read off the bundled points inside each time
+window of ``time_window`` days: a cover by balls of radius h/2, then clusters whose centroids are within h merge
+(h is the bundling bandwidth). Points are first inserted along the bundled trajectories (every h/4 km), so that a
+fast trajectory sampled on both sides of a cluster still crosses it. Clusters that a window boundary split merge
+again when their times are within ``merge_dt``. Points are clustered on their heading too, so flows crossing or
+running against each other keep apart.
 
-Identical trajectories (same category, and the same positions at the same times, point by point) share a
-``duplicate_group``: only one of them is bundled and clustered, counting for all of them (it attracts as much
-as its copies together, and they all count in cluster centres), and its copies get its results.
+Identical trajectories (the same positions at the same times, point by point) share a ``duplicate_group``: only one
+of them is bundled and clustered, counting for all of them, and its copies get its results.
 
-Every point gets a role: ``extremity`` (the first or last point of its
-trajectory) or ``intermediate``. Only intermediate points are bundled and
-clustered; extremities stay in place and are only grouped with the extremities
-of the same kind at the same position (one node per place where trajectories
-start, and one per place where they end), so where trajectories start and end is
-never aggregated. Intermediate points are also only clustered within the same
-category and time window.
+Every point gets a role: ``extremity`` (the first or last point of its trajectory) or ``intermediate``. Only
+intermediate points are bundled and clustered; extremities stay in place and are only grouped with the extremities
+of the same kind at the same position (one node per place where trajectories start, and one per place where they
+end).
 """
 
 from __future__ import annotations
-
-import time as clock
-from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -41,25 +29,55 @@ from .bundling import BundlingParams, bundle_trajectories, cover_clusters, from_
 EXTREMITY, INTERMEDIATE = "extremity", "intermediate"
 
 
-@dataclass
-class ClusteringParams:
-    time_window: float | None = None  # points are clustered within windows this long (time units)
-    densify_km: float | None = None  # points are inserted along the bundled trajectories so that successive
-    # points are at most this far apart, and fast trajectories cannot jump over a cluster (default: h/4; 0: off)
-    merge_mode: str = "pairs"  # merge_dt candidates: "pairs" (any two clusters, reachability check), "edges" (only
-    # clusters a trajectory goes directly between, reachability check) or "local" (edges u -> v, contracted only when
-    # u has a single successor or v a single predecessor: no other path joins them, so no cycle, no search)
-    sliding: float = 0.0  # > 0: the read-off uses time as a coordinate (time * h / (sliding * time_window)) instead
-    # of disjoint windows: points are grouped when close in space-time, wherever window boundaries fall (no merge_dt)
-    merge_dt: float | None = None  # clusters of different windows merge too, when their centres are within
-    # merge_km and their mean times within merge_dt, unless that creates a cycle (default: windows never merge)
-    heading_km: float | None = None  # intermediate points are clustered on (x, y, heading_km * unit heading),
-    # so points heading in opposite directions are 2 * heading_km apart (default: h; 0: position only)
-    readoff_km: float | None = None  # clusters are read off the bundled points by a density-ordered cover with
-    # balls of this radius (default: h/2)...
-    merge_km: float | None = None  # ...then clusters whose centroids are within this distance merge, complete
-    # linkage, inside a window and across windows (with merge_dt) (default: h)
-    bundling: BundlingParams = field(default_factory=BundlingParams)
+def cluster_points(points: pd.DataFrame, time_window: float, merge_dt: float, bundling: BundlingParams) -> pd.DataFrame:
+    """Bundle the trajectories, then read clusters off the bundled points.
+
+    ``points`` has the columns ``traj_id, time, lat, lon``. Adds ``role``, ``duplicate_group``, ``time_slice`` and
+    ``cluster``; ``lon`` and ``lat`` are replaced by the bundled positions, and the points inserted along the
+    trajectories are flagged ``inserted``."""
+    h = bundling.bandwidth_km
+    points = points.sort_values(["traj_id", "time"], kind="stable")  # the index is kept: it identifies the points
+    points["role"] = assign_roles(points)
+    lat0 = float(points["lat"].mean())
+
+    # identical trajectories: the first of each group goes on, standing for its copies
+    points["duplicate_group"] = duplicate_groups(points)
+    next_label = points.index.max() + 1  # of the points inserted below
+    group_of = points.drop_duplicates("traj_id").set_index("traj_id")["duplicate_group"]
+    copies_per_group = group_of.value_counts()
+    kept = points["traj_id"].isin(group_of.index[~group_of.duplicated()])
+    copies = points[~kept]
+    points = points[kept].copy()
+
+    time = points["time"].to_numpy(dtype=float)
+    window = np.floor((time - time.min()) / time_window + 1e-9).astype(int)
+    xy = to_plane(points["lon"], points["lat"], lat0)
+    heading = headings(points["traj_id"].to_numpy(), xy)
+    multiplicity = points["duplicate_group"].map(copies_per_group).to_numpy(dtype=float)
+    position = bundle_trajectories(xy, window, points["traj_id"].to_numpy(), bundling, heading, multiplicity)
+
+    points["inserted"] = False
+    points, position, time, heading = _densify(points, position, time, heading, h / 4, first_label=next_label)
+    points["duplicate_group"] = points["traj_id"].map(group_of)  # inserted points too
+    multiplicity = points["duplicate_group"].map(copies_per_group).to_numpy(dtype=float)
+    points["time_slice"] = np.floor((time - time.min()) / time_window + 1e-9).astype(int)
+
+    # only the intermediate points are clustered, on (x, y, h * heading), one time slice at a time
+    intermediate = points["role"].to_numpy() == INTERMEDIATE
+    traj = points["traj_id"].to_numpy()
+    features = np.column_stack([position[intermediate], h * heading[intermediate]])
+    partition = pd.factorize(points.loc[intermediate, "time_slice"], sort=True)[0]
+    labels = cover_clusters(features, partition, h / 2, h, multiplicity[intermediate])
+    labels = _merge_across_windows(traj[intermediate], features, time[intermediate], labels, h, merge_dt,
+                                   multiplicity[intermediate])
+
+    points["lon"], points["lat"] = from_plane(position, lat0)
+    points["cluster"] = -1
+    points.loc[intermediate, "cluster"] = labels
+    points = _with_copies(points, copies)
+    intermediate = points["role"].to_numpy() == INTERMEDIATE
+    points["cluster"] = _with_extremities(points, intermediate, points["cluster"].to_numpy()[intermediate])
+    return points
 
 
 def assign_roles(points: pd.DataFrame) -> pd.Series:
@@ -69,116 +87,30 @@ def assign_roles(points: pd.DataFrame) -> pd.Series:
     return pd.Series(np.where(extremity, EXTREMITY, INTERMEDIATE), index=points.index, name="role")
 
 
+def duplicate_groups(points: pd.DataFrame) -> pd.Series:
+    """Id of the group of identical trajectories of every point; ``points`` are sorted along each trajectory."""
+    row = pd.util.hash_pandas_object(points[["lon", "lat", "time"]], index=False).to_numpy()
+    signature = pd.Series(row, index=points.index).groupby(points["traj_id"], sort=False).agg(tuple)
+    group = pd.Series(pd.factorize(signature)[0], index=signature.index)
+    return points["traj_id"].map(group).rename("duplicate_group")
+
+
 def _with_extremities(points: pd.DataFrame, intermediate: np.ndarray, labels: np.ndarray) -> np.ndarray:
-    """Cluster labels of all ``points``: ``labels`` for the intermediate ones, and one cluster per category,
-    position and kind (first or last point) for the extremities. ``points`` are sorted along each trajectory."""
+    """Cluster labels of all ``points``: ``labels`` for the intermediate ones, and one cluster per position and kind
+    (first or last point) for the extremities. ``points`` are sorted along each trajectory."""
     last = (points.groupby("traj_id", sort=False).cumcount(ascending=False) == 0).to_numpy()
-    extremities = pd.DataFrame(
-        {"category": points["category"].to_numpy(), "last": last, "lon": points["lon"].to_numpy(), "lat": points["lat"].to_numpy()}
-    )[~intermediate]
+    extremities = pd.DataFrame({"last": last, "lon": points["lon"].to_numpy(), "lat": points["lat"].to_numpy()})[~intermediate]
     full = np.empty(len(points), dtype=int)
     full[intermediate] = labels
     full[~intermediate] = (labels.max() + 1 if len(labels) else 0) + extremities.groupby(list(extremities.columns), sort=True).ngroup().to_numpy()
     return full
 
 
-def cluster_points(points: pd.DataFrame, params: ClusteringParams) -> tuple[pd.DataFrame, dict]:
-    """Bundle the trajectories, then read clusters off the bundled points (ball cover, then merges).
-
-    Adds ``role``, ``duplicate_group``, ``time_slice`` and ``cluster`` columns to ``points`` and returns them with the
-    clustering log, whose ``seconds`` holds the duration of bundling and of clustering. ``lon`` and ``lat`` are replaced by the bundled positions, so graph nodes sit
-    at the mean bundled position of their points. With ``densify_km``, the points inserted along
-    the bundled trajectories are returned too, flagged ``inserted``.
-    """
-    points = points.sort_values(["traj_id", "time"], kind="stable")  # the index is kept: it identifies the points
-    points["role"] = assign_roles(points)
-    lat0 = float(points["lat"].mean())
-    # identical trajectories: one goes on (the first of its group), standing for its copies, which get its results
-    points["duplicate_group"] = duplicate_groups(points)
-    next_label = points.index.max() + 1  # of the points inserted by densification
-    group_of = points.drop_duplicates("traj_id").set_index("traj_id")["duplicate_group"]
-    copies_per_group = group_of.value_counts()
-    kept = points["traj_id"].isin(group_of.index[~group_of.duplicated()])
-    copies = points[~kept]
-    points = points[kept].copy()
-    time = points["time"].to_numpy(dtype=float)
-    # the time windows of width time_window (omega), within which points are bundled and clustered
-    window = np.floor((time - time.min()) / params.time_window + 1e-9).astype(int) if params.time_window \
-        else np.zeros(len(time), dtype=int)
-
-    xy = to_plane(points["lon"], points["lat"], lat0)
-    # headings of the original trajectories, computed once: bundling attracts points heading the same way, and
-    # with heading_km, clustering separates them
-    heading = headings(points["traj_id"].to_numpy(), xy)
-    start = clock.perf_counter()
-    multiplicity = points["duplicate_group"].map(copies_per_group).to_numpy(dtype=float)
-    # the gaussian and sliding time kernels weigh the attraction by the time difference instead of the windows
-    in_time = params.bundling.time_kernel != "window" and bool(params.time_window)
-    position, log = bundle_trajectories(xy, time if in_time else window, points["traj_id"].to_numpy(),
-                                        params.bundling, heading, multiplicity,
-                                        omega=params.time_window if in_time else None, lat0=lat0)
-    bundled = clock.perf_counter()
-    points["inserted"] = False
-    h = params.bundling.bandwidth_km
-    densify_km = h / 4 if params.densify_km is None else params.densify_km
-    heading_km = h if params.heading_km is None else params.heading_km
-    if densify_km:
-        points, position, time, heading = _densify(points, position, time, heading, densify_km,
-                                                   first_label=next_label)
-        points["duplicate_group"] = points["traj_id"].map(group_of)  # inserted points too
-        multiplicity = points["duplicate_group"].map(copies_per_group).to_numpy(dtype=float)
-        log.update(inserted_points=int(points["inserted"].sum()))
-    if params.time_window:
-        points["time_slice"] = np.floor((time - time.min()) / params.time_window + 1e-9).astype(int)
-    else:
-        points["time_slice"] = 0
-    # only the intermediate points are clustered; the extremities stay where they are
-    intermediate = points["role"].to_numpy() == INTERMEDIATE
-    traj = points["traj_id"].to_numpy()
-    features = position[intermediate]
-    if heading_km:
-        features = np.column_stack([features, heading_km * heading[intermediate]])
-    inner = points[intermediate]
-    sliding = params.sliding > 0 and bool(params.time_window)
-    if sliding:  # sliding * omega in time counts as h in space
-        features = np.column_stack([features, time[intermediate] * h / (params.sliding * params.time_window)])
-    partition = inner.groupby(["category"] if sliding else ["category", "time_slice"], sort=True).ngroup().to_numpy()
-    radius = h / 2 if params.readoff_km is None else params.readoff_km
-    merge_km = h if params.merge_km is None else params.merge_km
-    labels = cover_clusters(features, partition, radius, merge_km, multiplicity[intermediate])
-    if params.merge_dt is not None and not sliding:
-        group = inner.groupby("category", sort=True).ngroup().to_numpy()
-        labels, merges = _merge_across_windows(traj[intermediate], features, time[intermediate], group, labels, merge_km,
-                                               params.merge_dt, multiplicity[intermediate], params.merge_mode)
-        log.update(window_merges=merges)
-    points["lon"], points["lat"] = from_plane(position, lat0)
-    points["cluster"] = -1
-    points.loc[intermediate, "cluster"] = labels
-    points = _with_copies(points, copies)
-    intermediate = points["role"].to_numpy() == INTERMEDIATE
-    points["cluster"] = _with_extremities(points, intermediate, points["cluster"].to_numpy()[intermediate])
-    log.update(partitions=int(partition.max()) + 1 if len(partition) else 0,
-               duplicated_trajectories=len(group_of) - len(copies_per_group))
-    # densification, the read-off and merges count as clustering
-    log.update(seconds={"bundling": bundled - start, "clustering": clock.perf_counter() - bundled})
-    return points, log
-
-
-def duplicate_groups(points: pd.DataFrame) -> pd.Series:
-    """Id of the group of identical trajectories (same category, and the same positions at the same times, point
-    by point) of every point; ``points`` are sorted along each trajectory."""
-    row = pd.util.hash_pandas_object(points[["category", "lon", "lat", "time"]], index=False).to_numpy()
-    signature = pd.Series(row, index=points.index).groupby(points["traj_id"], sort=False).agg(tuple)
-    group = pd.Series(pd.factorize(signature)[0], index=signature.index)
-    return points["traj_id"].map(group).rename("duplicate_group")
-
-
 def _with_copies(points: pd.DataFrame, copies: pd.DataFrame) -> pd.DataFrame:
     """``points`` (the trajectories kept, results included) and the ``copies`` (the original points of the other
     trajectories of their duplicate group, sorted along each trajectory), each copy with the results of the kept
     trajectory of its group: positions, roles, time slices and clusters of its points, and the points inserted by
-    densification (new index labels). Identical trajectories have the same points, so the original points of a
-    copy and of its kept trajectory match one to one. Rows are sorted along each trajectory."""
+    densification (new index labels). Rows are sorted along each trajectory."""
     if copies.empty:
         return points
     traj = points["traj_id"].to_numpy()
@@ -205,17 +137,14 @@ def _with_copies(points: pd.DataFrame, copies: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([points, out]).sort_values(["traj_id", "time"], kind="stable")
 
 
-def _merge_across_windows(traj, position, time, group, labels, merge_km, merge_dt, weight=None,
-                          mode: str = "pairs") -> tuple[np.ndarray, int]:
-    """Merge the clusters that a window boundary split, and return the new labels with the number of merges.
+def _merge_across_windows(traj, position, time, labels, merge_km, merge_dt, weight) -> np.ndarray:
+    """Merge the clusters that a window boundary split, and return the new labels.
 
-    Candidates are clusters of several points of the same ``group`` (category) whose centres
-    are within ``merge_km`` and mean times within ``merge_dt``, merged closest first. A merge keeps all
-    the merged centres pairwise within both limits (complete linkage, no chaining), and is refused if it
-    would create a cycle in the graph of the clusters visited by the trajectories: a place revisited
-    after a loop keeps its two clusters. Points are sorted along each trajectory. ``weight`` counts how many
-    identical copies each point stands for (default: 1).
-    """
+    Candidates are clusters of several points whose centres are within ``merge_km`` and mean times within
+    ``merge_dt``, merged closest first. A merge keeps all the merged centres pairwise within both limits (complete
+    linkage, no chaining), and is refused if it would create a cycle in the graph of the clusters visited by the
+    trajectories. Points are sorted along each trajectory. ``weight`` counts how many identical copies each point
+    stands for."""
     ids, node = np.unique(labels, return_inverse=True)
     # the cluster graph, its cycles (inside windows) contracted as build_graph will do
     step = (traj[1:] == traj[:-1]) & (node[1:] != node[:-1])
@@ -224,34 +153,18 @@ def _merge_across_windows(traj, position, time, group, labels, merge_km, merge_d
     node = component[node]
     step = (traj[1:] == traj[:-1]) & (node[1:] != node[:-1])
     successors = [set() for _ in range(n)]
-    predecessors = [set() for _ in range(n)]
-    edges = set(zip(node[:-1][step], node[1:][step]))
-    for a, b in edges:
+    for a, b in set(zip(node[:-1][step], node[1:][step])):
         successors[a].add(b)
-        predecessors[b].add(a)
-    weight = np.ones(len(node)) if weight is None else weight
     size = np.bincount(node, weights=weight, minlength=n)
     centre = _centroids(position, node, weight)
     mean_time = np.bincount(node, weights=weight * time, minlength=n) / size
-    node_group = np.empty(n, dtype=group.dtype)
-    node_group[node] = group
 
     candidates = []
-    if mode == "pairs":
-        for g in np.unique(node_group):
-            members = np.flatnonzero((node_group == g) & (size > 1))
-            for i, j in cKDTree(centre[members]).query_pairs(merge_km, output_type="ndarray"):
-                a, b = members[i], members[j]
-                if abs(mean_time[a] - mean_time[b]) <= merge_dt:
-                    candidates.append((float(np.linalg.norm(centre[a] - centre[b])), a, b))
-    elif mode in ("edges", "local"):
-        for a, b in edges:
-            d = float(np.linalg.norm(centre[a] - centre[b]))
-            if (node_group[a] == node_group[b] and size[a] > 1 and size[b] > 1 and d <= merge_km
-                    and abs(mean_time[a] - mean_time[b]) <= merge_dt):
-                candidates.append((d, a, b))
-    else:
-        raise ValueError(f"unknown merge mode {mode!r} (pairs, edges or local)")
+    members = np.flatnonzero(size > 1)
+    for i, j in cKDTree(centre[members]).query_pairs(merge_km, output_type="ndarray"):
+        a, b = members[i], members[j]
+        if abs(mean_time[a] - mean_time[b]) <= merge_dt:
+            candidates.append((float(np.linalg.norm(centre[a] - centre[b])), a, b))
 
     parent = np.arange(n)
     merged_nodes = {a: [a] for a in range(n)}
@@ -273,7 +186,6 @@ def _merge_across_windows(traj, position, time, group, labels, merge_km, merge_d
                 stack.extend(successors[a])
         return False
 
-    merges = 0
     for _, a, b in sorted(candidates):
         a, b = find(a), find(b)
         if a == b:
@@ -282,33 +194,20 @@ def _merge_across_windows(traj, position, time, group, labels, merge_km, merge_d
         if (np.linalg.norm(centre[u][:, None] - centre[v][None], axis=2).max() > merge_km
                 or np.abs(mean_time[u][:, None] - mean_time[v][None]).max() > merge_dt):
             continue
-        if mode == "local":
-            # contracting p -> q creates no cycle when it is the only path from p to q: p has no other successor, or
-            # q no other predecessor
-            def only_path(p, q):
-                after = {find(x) for x in successors[p]} - {p}
-                before = {find(x) for x in predecessors[q]} - {q}
-                return q in after and (after == {q} or before == {p})
-            if not (only_path(a, b) or only_path(b, a)):
-                continue
-        else:
-            out = {find(s) for s in successors[a] | successors[b]} - {a, b}
-            if reaches(out, {a, b}):
-                continue
+        out = {find(s) for s in successors[a] | successors[b]} - {a, b}
+        if reaches(out, {a, b}):
+            continue
         parent[b] = a
         merged_nodes[a] = u + v
         successors[a] |= successors[b]
-        predecessors[a] |= predecessors[b]
-        merges += 1
-    return np.array([find(a) for a in range(n)])[node], merges
+    return np.array([find(a) for a in range(n)])[node]
 
 
 def _densify(points: pd.DataFrame, position: np.ndarray, time: np.ndarray, heading: np.ndarray, max_km: float,
-             first_label: int | None = None):
-    """Insert intermediate points, evenly spaced, between successive points of a trajectory more than
-    ``max_km`` apart. ``points`` are sorted along each trajectory; inserted points get new index labels
-    (from ``first_label``, by default after the existing ones), interpolated positions, times and headings (normalized), and the intermediate role."""
-    first_label = points.index.max() + 1 if first_label is None else first_label
+             first_label: int):
+    """Insert intermediate points, evenly spaced, between successive points of a trajectory more than ``max_km``
+    apart. ``points`` are sorted along each trajectory; inserted points get new index labels (from
+    ``first_label``), interpolated positions, times and headings (normalized), and the intermediate role."""
     same = points["traj_id"].to_numpy()[1:] == points["traj_id"].to_numpy()[:-1]
     step = np.linalg.norm(np.diff(position, axis=0), axis=1)
     extra = np.where(same, np.ceil(step / max_km).astype(int) - 1, 0).clip(0)
@@ -319,8 +218,8 @@ def _densify(points: pd.DataFrame, position: np.ndarray, time: np.ndarray, headi
     lerp = lambda v: v[segment] + fraction.reshape(-1, *[1] * (v.ndim - 1)) * (v[segment + 1] - v[segment])
     original_time = points["time"].to_numpy(dtype=float)
     inserted = pd.DataFrame(
-        {"traj_id": points["traj_id"].to_numpy()[segment], "category": points["category"].to_numpy()[segment],
-         "time": lerp(original_time), "role": INTERMEDIATE, "inserted": True},
+        {"traj_id": points["traj_id"].to_numpy()[segment], "time": lerp(original_time), "role": INTERMEDIATE,
+         "inserted": True},
         index=pd.RangeIndex(first_label, first_label + len(segment)),
     )
     # stable order: each inserted point right after the point it follows

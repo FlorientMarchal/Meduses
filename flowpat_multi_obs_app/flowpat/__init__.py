@@ -1,1 +1,1 @@
-"""FlowPat pipeline: trajectories -> bundled clusters -> DAG -> flow-map JSON."""
+"""FlowPat pipeline: trajectories -> bundled clusters -> weighted graph."""

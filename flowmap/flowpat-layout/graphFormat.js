@@ -9,7 +9,6 @@ export function toNodeDict(graph) {
       lon: n.lon,
       time: n.time,
       weight: n.weight,
-      category: n.category,
       role: n.role,
       children: {},
       parents: {}

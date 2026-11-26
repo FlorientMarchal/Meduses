@@ -17,19 +17,14 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from flowpat.multi_obs import Columns, app_params, flow_map  # noqa: E402
-
-COLUMNS = Columns()
-USECOLS = [COLUMNS.observation, COLUMNS.traj_id, COLUMNS.lat, COLUMNS.lon, COLUMNS.time, COLUMNS.origin]
+from flowpat.multi_obs import COLUMNS, merged_graph  # noqa: E402
 
 
 def compute(job):
     """The graph of one observation, written to its file. Returns (record, summary or None, error or None)."""
-    record, frame, out, avoid_land = job
+    record, frame, out = job
     try:
-        result = flow_map(frame, [record], COLUMNS, app_params(avoid_land=avoid_land))
-        graph = result["graph"]
-        graph.pop("paths", None)  # the node sequence of each trajectory: not needed to draw, and heavy
+        graph = merged_graph(frame, [record])
         graph["meta"]["name"] = f"pelagia_{record}"
         graph["meta"]["group"] = {"observation_id": record}
         (Path(out) / f"pelagia_{record}.json").write_text(json.dumps(graph, separators=(",", ":")))
@@ -47,17 +42,17 @@ def compute(job):
 def observations(csv, chunksize=1_000_000):
     """(record, rows) for each observation of the CSV, which must be sorted by observation."""
     pending = None
-    for chunk in pd.read_csv(csv, usecols=USECOLS, chunksize=chunksize):
+    for chunk in pd.read_csv(csv, usecols=COLUMNS, chunksize=chunksize):
         if pending is not None:
             chunk = pd.concat([pending, chunk], ignore_index=True)
-        ids = chunk[COLUMNS.observation].to_numpy()
+        ids = chunk["observation_id"].to_numpy()
         # rows are contiguous per observation: the last one may continue in the next chunk
         cuts = [0] + [i for i in range(1, len(ids)) if ids[i] != ids[i - 1]] + [len(ids)]
         for a, b in zip(cuts[:-2], cuts[1:-1]):
             yield ids[a], chunk.iloc[a:b]
         pending = chunk.iloc[cuts[-2]:]
     if pending is not None and len(pending):
-        yield pending[COLUMNS.observation].iloc[0], pending
+        yield pending["observation_id"].iloc[0], pending
 
 
 def main():
@@ -65,7 +60,6 @@ def main():
     parser.add_argument("trajectories", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True, help="output folder")
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--avoid-land", action="store_true", help="land barrier: keep the trajectories off the land (a separate graph version)")
     parser.add_argument("--limit", type=int, help="only the first N observations (test)")
     args = parser.parse_args()
     out = args.output
@@ -102,7 +96,7 @@ def main():
                 }
                 continue
             submitted += 1
-            running.append(pool.submit(compute, (record, frame, str(out), args.avoid_land)))
+            running.append(pool.submit(compute, (record, frame, str(out))))
             while len(running) >= args.workers * 2:  # do not hold every observation in memory
                 finished, _ = wait(running, return_when=FIRST_COMPLETED)
                 running = deque(f for f in running if f not in finished)

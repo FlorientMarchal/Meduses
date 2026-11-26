@@ -4,7 +4,7 @@
 
 <script>
   import { onMount, untrack } from 'svelte'
-  import { API_URL, GRAPH_VERSION } from './config.js'
+  import { API_URL } from './config.js'
   import * as d3 from 'd3'
   import { feature, mesh } from 'topojson-client'
   import { SvgContext, buildParts } from './exportMap.js'
@@ -132,7 +132,7 @@
   const candidateCache = new Map()
 
   function getCandidates(record) {
-    const url = `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${species}&version=${GRAPH_VERSION}`
+    const url = `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${species}`
     let promise = candidateCache.get(url)
     if (!promise) {
       promise = fetch(url).then(r => r.json())
@@ -143,9 +143,8 @@
     return promise
   }
 
-  async function loadCandidates() {
-    pending++; dataLoads++
-    try { await loadCandidatesNow() } finally { pending--; dataLoads-- }
+  function loadCandidates() {
+    return track(loadCandidatesNow)
   }
 
   async function loadCandidatesNow() {
@@ -188,14 +187,13 @@
   let flowMaxTime = $state(0)
   let maxCount = $state(0)
 
-  async function loadFlowList() {
-    pending++; dataLoads++
-    try { await loadFlowListNow() } finally { pending--; dataLoads-- }
+  function loadFlowList() {
+    return track(loadFlowListNow)
   }
 
   async function ensureAllList() {
     if (allListSpecies === species) return
-    const everything = await (await fetch(`${API}/flowmaps?ranges=&species=${species}&version=${GRAPH_VERSION}`)).json()
+    const everything = await (await fetch(`${API}/flowmaps?ranges=&species=${species}`)).json()
     flowByStationAll = new Map()
     for (const f of everything) {
       if (!flowByStationAll.has(f.id)) flowByStationAll.set(f.id, [])
@@ -208,7 +206,7 @@
 
   async function loadFlowListNow() {
     await ensureAllList()
-    const response = await fetch(`${API}/flowmaps?ranges=${ranges}&species=${species}&version=${GRAPH_VERSION}`)
+    const response = await fetch(`${API}/flowmaps?ranges=${ranges}&species=${species}`)
     const list = await response.json()
     flowByStation = new Map()
     flowTotal = list.length
@@ -217,9 +215,10 @@
       flowByStation.get(f.id).push(f)
     }
     const stillThere = [...flowByStation.values()].some(list => list.some(f => f.record === flowRecord))
-    if (activeChoice >= 0 || readonly) { }
-    else if (flowAll && flowAllKind === 'month') showAllFlowmaps()
-    else if (flowAll || !stillThere) clearFlowmap()
+    if (activeChoice < 0 && !readonly) {
+      if (flowAll && flowAllKind === 'month') showAllFlowmaps()
+      else if (flowAll || !stillThere) clearFlowmap()
+    }
     flowMenu = null
     drawPoints()
   }
@@ -413,6 +412,17 @@
   let lastZoomAt = -1e9
   let dataLoads = $state(0)
 
+  async function track(task, blocking = true) {
+    pending++
+    if (blocking) dataLoads++
+    try {
+      return await task()
+    } finally {
+      pending--
+      if (blocking) dataLoads--
+    }
+  }
+
   $effect(() => { loading = pending > 0 })
   $effect(() => {
     if (dataLoads > 0 && !readonly) {
@@ -428,12 +438,12 @@
   const graphCache = new Map()
 
   function getGraph(record) {
-    const cacheKey = `${GRAPH_VERSION}|${record}`
+    const cacheKey = record
     let promise = graphCache.get(cacheKey)
     if (promise) {
       graphCache.delete(cacheKey)
     } else {
-      promise = fetch(`${API}/flowmap/${record}?version=${GRAPH_VERSION}`).then(r => {
+      promise = fetch(`${API}/flowmap/${record}`).then(r => {
         if (!r.ok) throw new Error(`flowmap ${record}: ${r.status}`)
         return r.json()
       })
@@ -485,9 +495,7 @@
     drawPoints()
   }
 
-  async function displayChoice(i) {
-    const c = choices[i]
-    if (!c) return
+  async function showEntries(entries, all, kind, choice) {
     chainToken++
     const token = chainToken
     flowMenu = null
@@ -497,46 +505,7 @@
     blankDisplay()
     let graphs
     try {
-      graphs = await Promise.all(c.entries.map(e => getGraph(e.record)))
-    } catch {
-      if (token === chainToken) {
-        flowBusy = false
-        flowNotice = 'Some flowmaps of this choice could not be loaded'
-        switching = false
-        drawPoints()
-      }
-      return
-    }
-    if (token !== chainToken) return
-    switching = false
-    flowChain = c.entries.map((e, k) => ({ ...e, graph: graphs[k] }))
-    flowAll = c.all
-    flowAllKind = c.kind
-    flowAllCount = flowChain.length
-    if (c.all) flowList = []
-    else syncChainList()
-    chainStations = new Set(flowChain.map(e => e.id))
-    flowRecord = flowChain[flowChain.length - 1].record
-    flowShown = true
-    activeChoice = i
-    editing = false
-    choiceModified = false
-    loadCandidates()
-    drawFlowmap()
-    drawPoints()
-  }
-
-  async function displaySource(src) {
-    chainToken++
-    const token = chainToken
-    flowMenu = null
-    hoveredStation = null
-    flowNotice = ''
-    flowBusy = true
-    blankDisplay()
-    let graphs
-    try {
-      graphs = await Promise.all(src.entries.map(e => getGraph(e.record)))
+      graphs = await Promise.all(entries.map(e => getGraph(e.record)))
     } catch {
       if (token === chainToken) {
         flowBusy = false
@@ -548,17 +517,30 @@
     }
     if (token !== chainToken) return
     switching = false
-    flowChain = src.entries.map((e, k) => ({ ...e, graph: graphs[k] }))
-    flowAll = true
-    flowAllKind = 'choice'
+    flowChain = entries.map((e, k) => ({ ...e, graph: graphs[k] }))
+    flowAll = all
+    flowAllKind = kind
     flowAllCount = flowChain.length
-    flowList = []
+    if (all) flowList = []
+    else syncChainList()
     chainStations = new Set(flowChain.map(e => e.id))
     flowRecord = flowChain[flowChain.length - 1].record
     flowShown = true
+    activeChoice = choice
+    editing = false
+    choiceModified = false
     loadCandidates()
     drawFlowmap()
     drawPoints()
+  }
+
+  function displayChoice(i) {
+    const c = choices[i]
+    if (c) showEntries(c.entries, c.all, c.kind, i)
+  }
+
+  function displaySource(source) {
+    showEntries(source.entries, true, 'choice', -1)
   }
 
   function deleteChoice(i) {
@@ -727,7 +709,7 @@
 
   async function computeEntryFlows(entry, current, viewKey) {
     const layout = await import('../../../flowmap/flowpat-layout/index.js')
-    const cacheKey = `${GRAPH_VERSION}|${entry.record}`
+    const cacheKey = entry.record
 
     let flows = cachedFlows(cacheKey, current)
     if (!flows) {
@@ -755,21 +737,20 @@
   }
 
   async function drawFlowmap(quiet = false) {
-    pending++; if (!quiet) dataLoads++
     try {
-      await drawFlowmapNow(quiet)
+      await track(() => drawFlowmapNow(quiet), !quiet)
     } catch (e) {
       console.error(e)
       flowBusy = false
       flowNotice = 'The flowmaps could not be computed'
-    } finally { pending--; if (!quiet) dataLoads-- }
+    }
   }
 
   async function drawFlowmapNow(quiet = false) {
     const myRequest = ++flowRequest
     drawHeat()
     const merged = !showCrossHeat && flowChain.length > 1
-    const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${GRAPH_VERSION}|${merged ? `M${flowRadius}/${flowWindow}` : ''}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
+    const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${merged ? `M${flowRadius}/${flowWindow}` : ''}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
     if (sig !== '' && sig === lastRenderSig && flowData.length > 0) {
       flowBusy = false
       return
@@ -850,8 +831,7 @@
 
   async function paintFlows(sliced = true) {
     if (!flowCanvasEl || !flowCtx) return true
-    pending++
-    try { return await paintFlowsNow(sliced) } finally { pending-- }
+    return track(() => paintFlowsNow(sliced), false)
   }
 
   async function paintFlowsNow(sliced) {
@@ -914,7 +894,7 @@
   async function fetchMerged(chain, request) {
     const records = chain.map(e => e.record)
     const post = await fetch(`${API}/flowmap-merge`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, version: GRAPH_VERSION, radius: flowRadius, window: flowWindow })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, radius: flowRadius, window: flowWindow })
     })
     if (!post.ok) throw new Error((await post.json().catch(() => ({}))).detail || `server error ${post.status}`)
     const { key } = await post.json()
