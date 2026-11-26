@@ -9,19 +9,20 @@ Projet LIRMM / MARBEC.
 
 ## Ce que fait le site
 
-- **Carte et heatmap** : stations d'observation regroupées par cellules H3, filtrées par espèce (taxonomie) et par période
-  (clic sur un mois ou une année dans la heatmap).
-- **Flowmaps** (trois onglets dans le panneau de gauche) :
-  - **Select** : afficher une flowmap (clic sur une station entourée), toutes celles d'une période, ou une sélection au
-    lasso ; analyses : densité d'arrivées, croisements, heatmap des croisements (pondérée par les poids des arêtes,
-    sans auto-croisements), couleur unique, mise en valeur d'une flowmap.
-  - **Neighbors** : partir d'une flowmap et enchaîner ses plus proches voisins (rayon et fenêtre de dates réglables),
-    en retirant n'importe quelle flowmap de la chaîne.
-  - **Compare** : comparer deux vues (période, espèce ou sélection enregistrée) en **slider**, **superposition** (overlay)
-    ou **côte à côte**, chaque côté avec sa propre fiche de réglages et son bouton *Show*.
-- **Choix enregistrés** : sauvegarder, mettre à jour, réinitialiser ou supprimer des sélections (stockées dans le
-  navigateur, `localStorage`).
-- **Export PNG et SVG** de la carte telle qu'affichée, légende comprise, y compris pour les vues comparées, avec une
+- **Parcours guidé** : choisir d'abord une espèce, puis une période dans la heatmap (clic sur un mois, ou glisser sur
+  plusieurs) ; les autres commandes se débloquent étape par étape.
+- **Carte et heatmap** : stations d'observation (colorées selon le nombre d'observations) filtrées par espèce
+  (taxonomie) et par période. L'interrupteur **View** affiche soit les flowmaps, soit la heatmap de leurs croisements ;
+  l'interrupteur **Observations** affiche ou masque les autres stations (les voisins des flowmaps affichées sont en
+  orange).
+- **Flowmaps** (deux onglets dans le panneau de gauche) :
+  - **Select** : afficher une flowmap (clic sur une station), toutes celles d'une période, ou une sélection au lasso ;
+    modifier la sélection (ajouter ou retirer des stations). Plusieurs flowmaps sont regroupées en une seule, calculée
+    par le serveur et conservée dans `flowmap/pelagia_multi/`.
+  - **Compare** : deux cartes côte à côte qui zooment et se déplacent ensemble, chacune montrant un choix enregistré.
+- **Choix enregistrés** : nommés d'après leur mois et leur année et toujours triés par date, chacun avec la liste de
+  ses observations (on peut en retirer). Stockés dans le navigateur (`localStorage`) et liés à l'espèce.
+- **Export PNG et SVG** de la carte telle qu'affichée, légende comprise, y compris pour les cartes comparées, avec une
   ligne de titre optionnelle (période, espèce, nombre de flowmaps, date).
 - **Mode sombre**.
 
@@ -29,9 +30,9 @@ Projet LIRMM / MARBEC.
 
 | Dossier | Contenu |
 |---|---|
-| `frontend/` | Interface : Svelte 5 + d3 + Vite. `src/App.svelte` (panneau et comparaison), `src/lib/Carte.svelte` (carte, flux, analyses), `src/lib/exportMap.js` (export), `src/lib/colors.js` (palettes clair / sombre) |
+| `frontend/` | Interface : Svelte 5 + d3 + Vite. `src/App.svelte` (panneau et comparaison), `src/lib/Carte.svelte` (carte, flux, heatmap des croisements), `src/lib/exportMap.js` (export), `src/lib/colors.js` (palettes clair / sombre) |
 | `backend/` | API FastAPI (`main.py`) et script d'import des observations dans MySQL avec calcul des cellules H3 (`calcul_h3.py`) |
-| `flowmap/` | Bibliothèque `flowpat-layout` (calcul des flux) et graphes pré-calculés `pelagia_graphs_v2/` (un JSON par observation). **Ne pas modifier.** |
+| `flowmap/` | Bibliothèque `flowpat-layout` (calcul des flux) et graphes pré-calculés `pelagia_graphs_v3/` (un JSON par observation). **Ne pas modifier.** |
 | `data/` | Logos et fichier source des observations (`BD_Cnidaria_Ctenophora.csv`, non versionné) |
 
 ## Installation
@@ -77,11 +78,11 @@ http://localhost:8080. Voir [deploy/README.md](deploy/README.md).
 
 - Les flowmaps sont calculées dans le navigateur (Web Workers) à partir des graphes JSON : la première
   vue d'un mois entier peut prendre une vingtaine de secondes, ensuite le résultat est mis en cache.
-- Les graphes utilisés sont ceux de `flowmap/pelagia_graphs_v2/` (100 trajectoires par flowmap, jusqu'à 90 jours).
+- Les graphes utilisés sont ceux de `flowmap/pelagia_graphs_v3/` (100 trajectoires par flowmap, jusqu'à 90 jours).
 - `flowmap/pelagia_trajectories.csv` (3,4 Go, trajectoires brutes servant à générer les graphes) n'est **pas** versionné
   et n'est pas utilisé par le site.
 - Le site a besoin du backend et de MySQL : il ne peut pas être publié tel quel sur GitHub Pages (l'API est appelée
   sur `http://127.0.0.1:8001`).
-- Options masquées : le code des hexagones, de la couleur des points par mois / année, des infobulles, des sélections
-  multiples et des voisins d'une station est conservé ; la constante `ALL_OPTIONS` dans `frontend/src/App.svelte`
-  permet de les réafficher.
+- Cette branche ne contient que ce que le site utilise. Le code complet, avec les options non affichées (hexagones,
+  couleur des points, infobulles, onglet Neighbors, comparaison en slider et en superposition, densité d'arrivées,
+  mise en valeur d'une flowmap, zone de croisements) et les commentaires explicatifs, est sur la branche `dev`.

@@ -9,18 +9,19 @@ LIRMM / MARBEC project.
 
 ## Features
 
-- **Map and heatmap**: observation stations grouped in H3 cells, filtered by species (taxonomy) and by period
-  (click a month or a year in the heatmap).
-- **Flowmaps** (three tabs in the left panel):
-  - **Select**: show one flowmap (click a ringed station), all the flowmaps of a period, or a lasso selection;
-    analyses: arrival density, crossings, crossings heatmap (weighted by edge weights, without self-crossings),
-    single color, highlight of one flowmap.
-  - **Neighbors**: start from a flowmap and chain its nearest neighbors (adjustable radius and date window),
-    removing any flowmap from the chain.
-  - **Compare**: compare two views (period, species or saved selection) as a **slider**, an **overlay** or **side by
-    side**, each side with its own settings card and *Show* button.
-- **Saved choices**: save, update, reset or delete selections (kept in the browser, `localStorage`).
-- **PNG and SVG export** of the map as displayed, legend included, also for compared views, with an optional title
+- **Guided start**: choose a species first, then a period in the heatmap (click a month, or drag over several); the
+  other controls unlock step by step.
+- **Map and heatmap**: observation stations (colored by number of observations) filtered by species (taxonomy) and by
+  period. The **View** switch shows either the flowmaps or the heatmap of their crossings; the **Observations** switch
+  shows or hides the other stations (the neighbors of the displayed flowmaps are drawn in orange).
+- **Flowmaps** (two tabs in the left panel):
+  - **Select**: show one flowmap (click a station), all the flowmaps of a period, or a lasso selection; edit the
+    selection (add or remove stations). Several flowmaps are merged into a single one, computed by the server and
+    kept in `flowmap/pelagia_multi/`.
+  - **Compare**: two maps side by side that zoom and move together, each showing a saved choice.
+- **Saved choices**: named after their month and year and always sorted by date, each with the list of its
+  observations (any of them can be removed). Kept in the browser (`localStorage`) and tied to the species.
+- **PNG and SVG export** of the map as displayed, legend included, also for the compared maps, with an optional title
   line (period, species, number of flowmaps, date).
 - **Dark mode**.
 
@@ -28,9 +29,9 @@ LIRMM / MARBEC project.
 
 | Folder | Content |
 |---|---|
-| `frontend/` | User interface: Svelte 5 + d3 + Vite. `src/App.svelte` (panel and comparison), `src/lib/Carte.svelte` (map, flows, analyses), `src/lib/exportMap.js` (export), `src/lib/colors.js` (light / dark palettes) |
+| `frontend/` | User interface: Svelte 5 + d3 + Vite. `src/App.svelte` (panel and comparison), `src/lib/Carte.svelte` (map, flows, heatmap of crossings), `src/lib/exportMap.js` (export), `src/lib/colors.js` (light / dark palettes) |
 | `backend/` | FastAPI API (`main.py`) and the script importing the observations into MySQL with H3 cell computation (`calcul_h3.py`) |
-| `flowmap/` | `flowpat-layout` library (flow computation) and precomputed graphs `pelagia_graphs_v2/` (one JSON per observation). **Do not modify.** |
+| `flowmap/` | `flowpat-layout` library (flow computation) and precomputed graphs `pelagia_graphs_v3/` (one JSON per observation). **Do not modify.** |
 | `data/` | Logos and the observations source file (`BD_Cnidaria_Ctenophora.csv`, not versioned) |
 
 ## Installation
@@ -76,10 +77,11 @@ http://localhost:8080. See [deploy/README.md](deploy/README.md).
 
 - Flowmaps are computed in the browser (Web Workers) from the JSON graphs: the first display of a whole month can
   take about twenty seconds, then the result is cached.
-- The graphs used are those in `flowmap/pelagia_graphs_v2/` (100 trajectories per flowmap, up to 90 days).
+- The graphs used are those in `flowmap/pelagia_graphs_v3/` (100 trajectories per flowmap, up to 90 days).
 - `flowmap/pelagia_trajectories.csv` (3.4 GB, the raw trajectories used to generate the graphs) is **not** versioned
   and is not used by the site.
 - The site needs the backend and MySQL: it cannot be published as is on GitHub Pages (the API is called on
   `http://127.0.0.1:8001`).
-- Hidden options: the code for hexagons, point colors by month / year, tooltips, multiple selections and station
-  neighbors is kept; the `ALL_OPTIONS` constant in `frontend/src/App.svelte` shows them again.
+- This branch only contains what the site uses. The complete code, with the options that are not shown (hexagons,
+  point colors, tooltips, neighbors tab, slider and overlay comparison, arrival density, highlight of one flowmap,
+  crossing zone) and the explanatory comments, is on the `dev` branch.

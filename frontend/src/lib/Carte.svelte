@@ -4,21 +4,19 @@
 
 <script>
   import { onMount, untrack } from 'svelte'
-  import { API_URL } from './config.js'
+  import { API_URL, GRAPH_VERSION } from './config.js'
   import * as d3 from 'd3'
   import { feature, mesh } from 'topojson-client'
   import { SvgContext, buildParts } from './exportMap.js'
   import { loadChoices, saveChoices, loadChoicesSpecies, saveChoicesSpecies, choiceName, sortChoices } from './carte/choices.js'
   import { alignStart, scaleMerged } from './carte/flowAlign.js'
-  import { findCrossings, edgeKey, overlapRuns } from './carte/crossings.js'
-  import { flowLengthPx, dashFor, dashText, curveSamples, addRun, widthKey, widthOf } from './carte/flowDraw.js'
-  import { drawCrossHeat, drawArrivalShapes } from './carte/density.js'
-  import { findPeak, kmBetween, buildCrossZone } from './carte/crossZone.js'
-  import worldTopo from 'world-atlas/countries-10m.json'
+  import { findCrossings } from './carte/crossings.js'
+    import { drawCrossHeat } from './carte/density.js'
+    import worldTopo from 'world-atlas/countries-10m.json'
   import coastUrl from '../assets/med-coast.json?url'
   import {
-    MAP, setDark, sideColor, duoColor, sideTimeColor, sideGradient, FLOW_AVAILABLE, FLOW_AVAILABLE_HALO, FADED_POINT, POINT_STROKE, REF_STROKE, FLOWMAP_STROKE, selectionColor, gapColor,
-    pointColorizer, arrivalColor, arrivalGradient, crossingColor, crossingGradient, crossingHeatGradient, FLOW_MONO, FLOW_NEUTRAL, flowTimeColor, flowGradient, candidateColor, candidateGradient, countGradient, categoryGradient, gapGradient, countColorScale
+    MAP, setDark, FADED_POINT, POINT_STROKE, REF_STROKE, FLOWMAP_STROKE,
+    crossingHeatGradient, flowTimeColor, flowGradient, candidateColor, candidateGradient, countGradient, countColorScale,
   } from './colors.js'
 
   const API = API_URL
@@ -28,58 +26,27 @@
   const STROKE = 0.5
 
   let {
-    showHex = false,
-    showFlowmaps = false,
-    showArrivals = false,
-    compare = false,
-    compareMode = 'overlay',
-    overlayColors = 'scale',
-    sideTint = '',
-    overlayTop = false,
-    clipLeft = null,
-    highlightMode = false,
-    legendRows = null,
-    legendHidden = false,
-    graphVersion = 'v3',
     lassoMode = $bindable(false),
-    crossPick = $bindable(false),
-    crossZone = $bindable(null),
     source = null,
     legendSide = '',
     syncTransform = null,
     onzoomed = null,
     readonly = false,
     title = '',
-    leftChoice = -1,
-    rightChoice = -1,
-    sideLabels = ['', ''],
     showFlowNeighbors = false,
     dark = false,
-    showCrossings = false,
     showCrossHeat = false,
-    crossMin = 2,
-    monoFlows = false,
-    mergeFlows = false,
     flowRadius = 20,
     flowWindow = 7,
-    showTips = false,
-    colorBy = null,
-    colorValues = [],
     selectionLabels = [],
     ranges = '',
     view = $bindable(null),
     species = '',
-    neighborMode = false,
-    radius = 50,
-    windowDays = 30,
-    refDate = null,
-    focus = $bindable(null),
     flowList = $bindable([]),
     candidateCount = $bindable(0),
     flowTotal = $bindable(0),
     flowAll = $bindable(false),
     flowBusy = $bindable(false),
-    flowProgress = $bindable(0),
     flowAllCount = $bindable(0),
     choiceList = $bindable([]),
     activeChoice = $bindable(-1),
@@ -88,17 +55,12 @@
     blocked = $bindable(false),
     editing = $bindable(false),
     choiceModified = $bindable(false),
-    flowAllKind = $bindable('month'),
     flowNotice = $bindable(''),
   } = $props()
 
   export function exitFlowmap() { clearFlowmap() }
-  export function removeLast() { removeLastFlowmap() }
   export function removeOne(record) { removeFlowmap(record) }
   export function saveChoice(overwrite = false) { storeChoice(overwrite) }
-  export function revertChoice() {
-    if (activeChoice >= 0) displayChoice(activeChoice, editing)
-  }
   export function toggleEdit() {
     if (flowChain.length === 0) return
     editing = !editing
@@ -137,20 +99,18 @@
       height: rect.height,
       rect,
       ...buildParts({
-        svgEl, analysisSvgEl, flowPaths: flowsToSvg(), crossPaths: crossToSvg(), wrapperEl: svgEl.parentElement, width: rect.width, height: rect.height, prefix,
+        svgEl, analysisSvgEl, flowPaths: flowsToSvg(), wrapperEl: svgEl.parentElement, width: rect.width, height: rect.height, prefix,
         sea: getComputedStyle(svgEl.parentElement).backgroundColor,
         matrix: [scale * transform.k, offX + scale * transform.x, offY + scale * transform.y],
         land: path(land),
         borders: path(mesh(worldTopo, worldTopo.objects.countries, (a, b) => a !== b)),
         mapStyle: MAP,
         points: sc.out.join(''),
-        transparent: overlayTop,
-        clipLeft,
       }),
     }
   }
   export function resetView() { svg.transition().duration(400).call(zoom.transform, d3.zoomIdentity) }
-  export const MAX_ALL_FLOWMAPS = 300
+  const MAX_ALL_FLOWMAPS = 300
 
   const FLOW_CLICK_RADIUS = 22
   const FLOW_NEAR_MISS_RADIUS = 40
@@ -172,7 +132,7 @@
   const candidateCache = new Map()
 
   function getCandidates(record) {
-    const url = `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${species}&version=${graphVersion}`
+    const url = `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${species}&version=${GRAPH_VERSION}`
     let promise = candidateCache.get(url)
     if (!promise) {
       promise = fetch(url).then(r => r.json())
@@ -188,40 +148,8 @@
     try { await loadCandidatesNow() } finally { pending--; dataLoads-- }
   }
 
-  let sideCandidates = { A: [], B: [] }
-
-  async function loadSideCandidates(myRequest) {
-    const next = { A: [], B: [] }
-    if (showFlowNeighbors) {
-      for (const side of ['A', 'B']) {
-        const chain = sideChains[side]
-        const own = new Set(chain.map(e => e.id))
-        const lists = await Promise.all(chain.map(e => getCandidates(e.record)))
-        await ensureAllList()
-        if (myRequest !== candidateRequest) return
-        const merged = new Map()
-        for (const list of lists) {
-          for (const c of list) {
-            if (own.has(c.id)) continue
-            if (!hasFlowmap(c)) continue
-            const found = merged.get(c.id)
-            if (!found || c.weight > found.weight) merged.set(c.id, { weight: c.weight, lat: c.lat, lon: c.lon })
-          }
-        }
-        next[side] = [...merged.values()]
-      }
-    }
-    sideCandidates = next
-    candidateCount = next.A.length + next.B.length
-    drawPoints()
-  }
-
   async function loadCandidatesNow() {
     const myRequest = ++candidateRequest
-    if (compare) {
-      await loadSideCandidates(myRequest)
-      return
-    }
     if (flowChain.length === 0 || !showFlowNeighbors) {
       candidates = new Map()
       candidateCount = 0
@@ -254,9 +182,9 @@
     clearTimeout(candidateTimer)
     candidateTimer = setTimeout(loadCandidates, 250)
   }
+  let flowAllKind = 'month'
   let flowShown = $state(false)
-  let hideObs = $derived(showFlowmaps && !neighborMode && !compare && !readonly && !showFlowNeighbors)
-  let analysisShown = $derived(flowShown)
+  let hideObs = $derived(!readonly && !showFlowNeighbors)
   let flowMaxTime = $state(0)
   let maxCount = $state(0)
 
@@ -267,7 +195,7 @@
 
   async function ensureAllList() {
     if (allListSpecies === species) return
-    const everything = await (await fetch(`${API}/flowmaps?ranges=&species=${species}&version=${graphVersion}`)).json()
+    const everything = await (await fetch(`${API}/flowmaps?ranges=&species=${species}&version=${GRAPH_VERSION}`)).json()
     flowByStationAll = new Map()
     for (const f of everything) {
       if (!flowByStationAll.has(f.id)) flowByStationAll.set(f.id, [])
@@ -280,7 +208,7 @@
 
   async function loadFlowListNow() {
     await ensureAllList()
-    const response = await fetch(`${API}/flowmaps?ranges=${ranges}&species=${species}&version=${graphVersion}`)
+    const response = await fetch(`${API}/flowmaps?ranges=${ranges}&species=${species}&version=${GRAPH_VERSION}`)
     const list = await response.json()
     flowByStation = new Map()
     flowTotal = list.length
@@ -400,16 +328,6 @@
   function onFlowClick(mx, my) {
     const items = flowmapsNear(mx, my)
     if (items.length === 0 && flowmapsNear(mx, my, FLOW_NEAR_MISS_RADIUS).length > 0) return
-    if (highlightMode && flowChain.length > 0) {
-      const shown = items.filter(i => flowChain.some(e => e.record === i.record))
-      if (shown.length === 0) setFocus(null)
-      else if (shown.length === 1) setFocus(shown[0].record)
-      else {
-        flowMenu = { ...menuPosition(mx * scale + offX, my * scale + offY, shown.length), items: shown }
-        drawPoints()
-      }
-      return
-    }
     if (editing) {
       if (items.length === 0) return
       const inSelection = i => flowChain.some(e => e.record === i.record)
@@ -455,10 +373,6 @@
   function chooseFlowmap(item) {
     flowMenu = null
     hoveredStation = null
-    if (highlightMode && flowChain.some(e => e.record === item.record)) {
-      setFocus(item.record)
-      return
-    }
     if (editing) {
       if (flowChain.some(e => e.record === item.record)) {
         removeFromSelection([item.record])
@@ -501,7 +415,7 @@
 
   $effect(() => { loading = pending > 0 })
   $effect(() => {
-    if (dataLoads > 0 && !readonly && !compare) {
+    if (dataLoads > 0 && !readonly) {
       let timer
       const arm = delay => { timer = setTimeout(() => { if (performance.now() - lastZoomAt > 500) blocked = true; else arm(100) }, delay) }
       arm(100)
@@ -513,13 +427,13 @@
   const MAX_GRAPHS = 600
   const graphCache = new Map()
 
-  function getGraph(record, version = graphVersion) {
-    const cacheKey = `${version}|${record}`
+  function getGraph(record) {
+    const cacheKey = `${GRAPH_VERSION}|${record}`
     let promise = graphCache.get(cacheKey)
     if (promise) {
       graphCache.delete(cacheKey)
     } else {
-      promise = fetch(`${API}/flowmap/${record}?version=${version}`).then(r => {
+      promise = fetch(`${API}/flowmap/${record}?version=${GRAPH_VERSION}`).then(r => {
         if (!r.ok) throw new Error(`flowmap ${record}: ${r.status}`)
         return r.json()
       })
@@ -562,20 +476,16 @@
   function blankDisplay() {
     switching = true
     flowRequest++
-    crossZone = null
-    sideRequest++
     flowChain = []
     chainStations = new Set()
     lastRenderSig = ''
-    arrivalKey = ''
+    heatKey = ''
     clearFlows()
-    clearCross()
-    arrivalG.selectAll('*').remove()
     heatG.selectAll('*').remove()
     drawPoints()
   }
 
-  async function displayChoice(i, keepEditing = false) {
+  async function displayChoice(i) {
     const c = choices[i]
     if (!c) return
     chainToken++
@@ -609,7 +519,7 @@
     flowRecord = flowChain[flowChain.length - 1].record
     flowShown = true
     activeChoice = i
-    editing = keepEditing
+    editing = false
     choiceModified = false
     loadCandidates()
     drawFlowmap()
@@ -672,11 +582,7 @@
   function resetChain() {
     chainToken++
     flowRequest++
-    sideRequest++
     lastRenderSig = ''
-    crossZone = null
-    focusRecord = null
-    focusInfo = null
     switching = false
     activeChoice = -1
     editing = false
@@ -729,7 +635,6 @@
   function onEscape(e) {
     if (e.key !== 'Escape' || readonly) return
     if (lassoMode) { lassoMode = false; return }
-    if (crossPick) { crossPick = false; return }
     if (flowMenu) closeFlowMenu()
     else if (flowChain.length > 0) clearFlowmap()
   }
@@ -761,16 +666,6 @@
     chainChanged()
   }
 
-  function removeLastFlowmap() {
-    if (flowChain.length <= 1) {
-      clearFlowmap()
-      return
-    }
-    flowChain.pop()
-    flowMenu = null
-    chainChanged()
-  }
-
   function clearFlowmap() {
     flowMenu = null
     hoveredStation = null
@@ -786,8 +681,6 @@
   const flowCache = new Map()
   let flowCacheView = ''
   let lastRenderSig = ''
-  let chainKeyNow = ''
-  const chainKey = () => `${graphVersion}|${flowChain.map(e => e.record).join(',')}`
   function cachedFlows(key, current) {
     const hit = flowCache.get(key)
     if (!hit) return null
@@ -800,116 +693,30 @@
   let flowTransform = d3.zoomIdentity
   let flowRequest = 0
 
-  let arrivalKey = ''
-  let arrivalTransform = d3.zoomIdentity
-  let arrivalOrigin = { x0: 0, y0: 0 }
+  let heatKey = ''
+  let heatTransform = d3.zoomIdentity
+  let heatOrigin = { x0: 0, y0: 0 }
 
-  function drawArrivals() {
-    if (!arrivalLayer) return
+  function drawHeat() {
+    if (!heatLayer) return
     const current = transform
-    const key = (showArrivals || showCrossHeat) && flowChain.length
-      ? `${showArrivals}${showCrossHeat}|${flowChain.map(e => e.record).join(',')}|${current.k}|${current.x}|${current.y}`
+    const key = showCrossHeat && flowChain.length
+      ? `${flowChain.map(e => e.record).join(',')}|${current.k}|${current.x}|${current.y}`
       : ''
-    if (key === arrivalKey) return
-    arrivalKey = key
-    arrivalTransform = current
+    if (key === heatKey) return
+    heatKey = key
+    heatTransform = current
     const vb = visibleBox()
-    arrivalOrigin = { x0: vb.x0, y0: vb.y0 }
-    arrivalLayer.attr('transform', `translate(${vb.x0}, ${vb.y0})`)
+    heatOrigin = { x0: vb.x0, y0: vb.y0 }
     heatLayer.attr('transform', `translate(${vb.x0}, ${vb.y0})`)
-    arrivalG.selectAll('*').remove()
     heatG.selectAll('*').remove()
     if (key === '') return
-    if (showCrossHeat) drawCrossHeat(heatG, findCrossings(flowChain, graphVersion).points, projection, current, vb)
-    if (showArrivals) drawArrivalShapes(arrivalG, flowChain, projection, current, vb)
+    drawCrossHeat(heatG, findCrossings(flowChain).points, projection, current, vb)
   }
 
-  let crossMax = $state(0)
-
-  const overlapColor = (n, max = crossMax) => crossingColor(max > crossMin ? Math.sqrt((n - crossMin) / (max - crossMin)) : 1)
-
-  function flowStroke(f, maxTime) {
-    if (sideTint) return overlayColors === 'duo' ? duoColor(sideTint) : sideTimeColor(sideTint, f.t / maxTime)
-    return monoFlows ? FLOW_MONO : flowTimeColor(f.t / maxTime)
-  }
-
-  function flowEnd(f, maxTime) {
-    if (f.t2 === undefined || sideTint || monoFlows) return null
-    return flowTimeColor(f.t2 / maxTime)
-  }
-
-  function recolorLayer(chain, maxTime) {
-    clearCross()
-    const opacity = () => (sideTint ? 0.7 : 0.8)
-    if (!showCrossings) {
-      flowStyle = { stroke: f => flowStroke(f, maxTime), end: f => flowEnd(f, maxTime), opacity, order: null }
-      paintFlows()
-      return 0
-    }
-    flowStyle = { stroke: () => FLOW_NEUTRAL, opacity, order: null }
-    paintFlows()
-    const { profiles } = findCrossings(chain, graphVersion)
-    const pieces = []
-    for (const f of flowData) {
-      const hits = profiles.get(edgeKey(f.e, f.points[0].parentId, f.points[0].childId))
-      if (!hits) continue
-      for (const [n, runs] of overlapRuns(hits, flowLengthPx(f), crossMin)) pieces.push({ f, n, runs })
-    }
-    const max = d3.max(pieces, p => p.n) || 0
-    pieces.sort((a, b) => a.n - b.n || widthKey(a.f.weight) - widthKey(b.f.weight))
-    crossPieces = pieces.map(p => ({ ...p, color: overlapColor(p.n, max), opacity: 0.95 }))
-    paintCross()
-    return max
-  }
-
-  let focusRecord = $state(null)
-  let focusInfo = $state(null)
-
-  function setFocus(record) {
-    focusRecord = record
-    recolorFlows()
-    drawPoints()
-  }
-
-  function applyFocus() {
-    const index = flowChain.findIndex(e => e.record === focusRecord)
-    if (index < 0) {
-      focusRecord = null
-      focusInfo = null
-      crossMax = recolorLayer(flowChain, lastFlowMax)
-      return
-    }
-    const mine = f => f.e === index
-    flowStyle = {
-      stroke: f => flowStroke(f, lastFlowMax),
-      opacity: f => (mine(f) ? 0.95 : 0.1),
-      order: (a, b) => (mine(a) ? 1 : 0) - (mine(b) ? 1 : 0) || a.t - b.t,
-    }
-    paintFlows()
-
-    const { profiles } = findCrossings(flowChain, graphVersion)
-    const pieces = []
-    for (const f of flowData) {
-      if (!mine(f)) continue
-      const hits = profiles.get(edgeKey(f.e, f.points[0].parentId, f.points[0].childId))
-      if (!hits) continue
-      for (const [n, runs] of overlapRuns(hits, flowLengthPx(f), crossMin, 8)) pieces.push({ f, n, runs })
-    }
-    const max = d3.max(pieces, p => p.n) || 0
-    pieces.sort((a, b) => a.n - b.n || widthKey(a.f.weight) - widthKey(b.f.weight))
-    crossPieces = pieces.map(p => ({ ...p, color: overlapColor(p.n, Math.max(max, 3)), opacity: 1 }))
-    paintCross()
-    crossMax = max
-    const e = flowChain[index]
-    focusInfo = { date: e.date, species: e.species, crossings: pieces.length }
-  }
-
-  function recolorFlows() {
-    if (!flowCtx) return
-    if (highlightMode && focusRecord) { applyFocus(); return }
-    focusInfo = null
-    crossMax = recolorLayer(flowChain, lastFlowMax)
-  }
+  const FLOW_OPACITY = 0.8
+  const flowStroke = (f, maxTime) => flowTimeColor(f.t / maxTime)
+  const flowEnd = (f, maxTime) => f.t2 === undefined ? null : flowTimeColor(f.t2 / maxTime)
 
   function resetFlowCacheIfViewChanged(viewKey) {
     if (viewKey !== flowCacheView) {
@@ -920,7 +727,7 @@
 
   async function computeEntryFlows(entry, current, viewKey) {
     const layout = await import('../../../flowmap/flowpat-layout/index.js')
-    const cacheKey = `${graphVersion}|${entry.record}`
+    const cacheKey = `${GRAPH_VERSION}|${entry.record}`
 
     let flows = cachedFlows(cacheKey, current)
     if (!flows) {
@@ -960,11 +767,9 @@
 
   async function drawFlowmapNow(quiet = false) {
     const myRequest = ++flowRequest
-    chainKeyNow = chainKey()
-    if (crossZone && crossZone.chainKey !== chainKeyNow) crossZone = null
-    drawArrivals()
-    const merged = mergeFlows && !showCrossHeat && flowChain.length > 1
-    const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${graphVersion}|${merged ? `M${flowRadius}/${flowWindow}` : ''}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
+    drawHeat()
+    const merged = !showCrossHeat && flowChain.length > 1
+    const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${GRAPH_VERSION}|${merged ? `M${flowRadius}/${flowWindow}` : ''}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
     if (sig !== '' && sig === lastRenderSig && flowData.length > 0) {
       flowBusy = false
       return
@@ -972,8 +777,6 @@
     lastRenderSig = ''
     if (flowChain.length === 0) {
       clearFlows()
-      clearCross()
-      crossMax = 0
       return
     }
     const current = transform
@@ -1003,7 +806,6 @@
     const viewKey = `${current.k}|${width}|${height}`
     resetFlowCacheIfViewChanged(viewKey)
     flowBusy = chain.length > 10
-    flowProgress = 0
     if (flowAll) flowAllCount = flowChain.length
     const all = []
     for (let i = 0; i < chain.length; i += FLOW_BATCH) {
@@ -1014,7 +816,6 @@
         return withTimes(entry, flows, i + k)
       }))
       all.push(...results.flat())
-      flowProgress = Math.min(i + FLOW_BATCH, chain.length, flowAllCount)
     }
     if (myRequest !== flowRequest) return
     flowBusy = false
@@ -1024,203 +825,18 @@
     if (!mergeFailed) lastRenderSig = sig
   }
 
-  let sideChains = { A: [], B: [] }
-  let sideRequest = 0
-  let sideFlowTransform = d3.zoomIdentity
-  let sideLayerA, sideLayerB, sideClipA, sideClipB
-  function updateSideClips() {
-    if (!sideClipA) return
-    const BIG = 1e5
-    sideClipA.attr('x', -BIG).attr('y', -BIG).attr('width', 2 * BIG).attr('height', 2 * BIG)
-    sideClipB.attr('x', -BIG).attr('y', -BIG).attr('width', 2 * BIG).attr('height', 2 * BIG)
-    const blend = !dark ? 'multiply' : null
-    for (const layer of [sideLayerA, sideLayerB]) d3.select(layer.node().parentNode).style('mix-blend-mode', blend)
-  }
-
-  const sideToken = { A: 0, B: 0 }
-
-  async function chooseSide(side, index) {
-    const token = ++sideToken[side]
-    const c = index >= 0 ? choices[index] : null
-    if (!c) {
-      sideChains[side] = []
-      await drawSides()
-      drawPoints()
-      return
-    }
-    pending++
-    try {
-      const graphs = await Promise.all(c.entries.map(e => getGraph(e.record)))
-      if (token !== sideToken[side]) return
-      sideChains[side] = c.entries.map((e, k) => ({ ...e, graph: graphs[k] }))
-    } catch {
-      if (token === sideToken[side]) sideChains[side] = []
-    } finally {
-      pending--
-    }
-    if (token !== sideToken[side]) return
-    await drawSides()
-    drawPoints()
-    loadCandidates()
-  }
-
-  async function drawSides() {
-    pending++
-    try { await drawSidesNow() } finally { pending-- }
-  }
-
-  async function drawSidesNow() {
-    const myRequest = ++sideRequest
-    const clearAll = () => {
-      sideLayerA.selectAll('path').remove(); sideLayerB.selectAll('path').remove()
-    }
-    if (!compare || (sideChains.A.length === 0 && sideChains.B.length === 0)) {
-      clearAll()
-      return
-    }
-    const current = transform
-    const viewKey = `${current.k}|${width}|${height}`
-    resetFlowCacheIfViewChanged(viewKey)
-    const entryFlows = async (entry, index) => {
-      const flows = await computeEntryFlows(entry, current, viewKey)
-      return withTimes(entry, flows, index)
-    }
-    const vb = visibleBox()
-    const marginX = vb.x1 - vb.x0
-    const marginY = vb.y1 - vb.y0
-    const plan = {}
-    for (const side of ['A', 'B']) {
-      const layer = side === 'A' ? sideLayerA : sideLayerB
-      const entries = sideChains[side]
-      if (entries.length === 0) {
-        layer.selectAll('path').remove()
-        continue
-      }
-      const needed = entries.map((entry, i) => ({ entry, i })).filter(({ entry }) => {
-        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
-        for (const n of entry.graph.nodes) {
-          const [x, y] = current.apply(projection([n.lon, n.lat]))
-          if (x < x0) x0 = x
-          if (x > x1) x1 = x
-          if (y < y0) y0 = y
-          if (y > y1) y1 = y
-        }
-        if (x1 < vb.x0 - marginX || x0 > vb.x1 + marginX || y1 < vb.y0 - marginY || y0 > vb.y1 + marginY) return false
-        return true
-      })
-      plan[side] = { layer, entries, needed, all: [] }
-    }
-
-    const jobs = []
-    const longest = Math.max(plan.A?.needed.length ?? 0, plan.B?.needed.length ?? 0)
-    for (let i = 0; i < longest; i++) {
-      for (const side of ['A', 'B']) if (plan[side]?.needed[i]) jobs.push({ side, ...plan[side].needed[i] })
-    }
-    for (let i = 0; i < jobs.length; i += FLOW_BATCH) {
-      if (myRequest !== sideRequest) return
-      const batch = jobs.slice(i, i + FLOW_BATCH)
-      const results = await Promise.all(batch.map(j => entryFlows(j.entry, j.i)))
-      batch.forEach((j, k) => plan[j.side].all.push(...results[k]))
-    }
-    if (myRequest !== sideRequest) return
-
-    for (const side of ['A', 'B']) {
-      if (!plan[side]) continue
-      const { layer, entries, all } = plan[side]
-      const maxTime = d3.max(entries, e => e.offset + (d3.max(e.graph.nodes, n => n.time) || 0)) || 1
-      sideFlowTransform = current
-      const flows = all.sort((a, b) => a.t - b.t)
-      const line = d3.line().curve(d3.curveBasis)
-      layer.attr('transform', null)
-      layer.selectAll('path')
-        .data(flows)
-        .join('path')
-        .attr('d', f => line(f.points.map(q => q.point)))
-        .attr('fill', 'none')
-        .attr('stroke', f => overlayColors === 'duo' ? duoColor(side) : sideTimeColor(side, f.t / maxTime))
-        .attr('stroke-width', f => f.weight)
-        .attr('stroke-opacity', 0.7)
-    }
-  }
-
   let flowData = []
-  let flowStyle = null
   let flowCanvasEl = $state()
   let flowCtx = null
   let flowPaintToken = 0
   let flowPaintedAt = d3.zoomIdentity
-  let crossPieces = []
-  let crossCanvasEl = $state()
-  let crossCtx = null
-  let crossPaintToken = 0
-  let crossPaintedAt = d3.zoomIdentity
   const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0))
-  const defaultFlowStyle = () => ({ stroke: f => flowStroke(f, lastFlowMax), end: f => flowEnd(f, lastFlowMax), opacity: () => (sideTint ? 0.7 : 0.8), order: null })
 
   function applyFlowView(c) {
     const kk = transform.k / flowTransform.k
     const x = transform.x - flowTransform.x * kk
     const y = transform.y - flowTransform.y * kk
     c.setTransform(ratio * scale * kk, 0, 0, ratio * scale * kk, ratio * (offX + scale * x), ratio * (offY + scale * y))
-  }
-
-  function clearCross() {
-    crossPieces = []
-    crossPaintToken++
-    if (crossCtx && crossCanvasEl) {
-      crossCtx.setTransform(1, 0, 0, 1, 0, 0)
-      crossCtx.clearRect(0, 0, crossCanvasEl.width, crossCanvasEl.height)
-    }
-  }
-
-  async function paintCross(sliced = true) {
-    if (!crossCanvasEl || !crossCtx) return true
-    pending++
-    try { return await paintCrossNow(sliced) } finally { pending-- }
-  }
-
-  async function paintCrossNow(sliced) {
-    const token = ++crossPaintToken
-    crossPaintedAt = transform
-    crossCanvasEl.style.transform = ''
-    const c = crossCtx
-    c.setTransform(1, 0, 0, 1, 0, 0)
-    c.clearRect(0, 0, crossCanvasEl.width, crossCanvasEl.height)
-    if (crossPieces.length === 0) return true
-    applyFlowView(c)
-    const BATCH = 3000
-    let sliceStart = performance.now()
-    let i = 0
-    while (i < crossPieces.length) {
-      const first = crossPieces[i]
-      c.beginPath()
-      let count = 0
-      const key = widthKey(first.f.weight)
-      while (i < crossPieces.length && count < BATCH && crossPieces[i].color === first.color && crossPieces[i].opacity === first.opacity &&
-             widthKey(crossPieces[i].f.weight) === key) {
-        const p = crossPieces[i]
-        const S = curveSamples(p.f)
-        let from = 0
-        for (const [a, b] of p.runs) {
-          if (a > from) addRun(c, S, from, a)
-          from = b
-        }
-        if (from < 1) addRun(c, S, from, 1)
-        i++; count++
-      }
-      c.strokeStyle = first.color
-      c.lineWidth = widthOf(key)
-      c.lineJoin = 'round'
-      c.globalAlpha = first.opacity
-      c.stroke()
-      if (sliced && performance.now() - sliceStart > 12) {
-        await nextTurn()
-        if (token !== crossPaintToken) return false
-        sliceStart = performance.now()
-      }
-    }
-    c.globalAlpha = 1
-    return token === crossPaintToken
   }
 
   function clearFlows() {
@@ -1247,25 +863,23 @@
     c.clearRect(0, 0, flowCanvasEl.width, flowCanvasEl.height)
     if (flowData.length === 0) return true
     applyFlowView(c)
-    const style = flowStyle ?? defaultFlowStyle()
-    const list = style.order ? [...flowData].sort(style.order) : flowData
     const line = d3.line().curve(d3.curveBasis).context(c)
     let sliceStart = performance.now()
-    for (let i = 0; i < list.length; i++) {
-      const f = list[i]
+    for (let i = 0; i < flowData.length; i++) {
+      const f = flowData[i]
       c.beginPath()
       line(f.points.map(p => p.point))
-      const last = style.end ? style.end(f) : null
+      const last = flowEnd(f, lastFlowMax)
       if (last) {
         const a = f.points[0].point
         const z = f.points[f.points.length - 1].point
         const g = c.createLinearGradient(a[0], a[1], z[0], z[1])
-        g.addColorStop(0, style.stroke(f))
+        g.addColorStop(0, flowStroke(f, lastFlowMax))
         g.addColorStop(1, last)
         c.strokeStyle = g
-      } else c.strokeStyle = style.stroke(f)
+      } else c.strokeStyle = flowStroke(f, lastFlowMax)
       c.lineWidth = f.weight > 0 ? f.weight : 1e-6
-      c.globalAlpha = style.opacity(f)
+      c.globalAlpha = FLOW_OPACITY
       c.stroke()
       if (sliced && performance.now() - sliceStart > 12) {
         await nextTurn()
@@ -1277,37 +891,20 @@
     return token === flowPaintToken
   }
 
-  async function renderFlows(flows, maxTime, final = true) {
+  function renderFlows(flows, maxTime) {
     lastFlowMax = maxTime
     flows.sort((a, b) => a.t - b.t)
     flowData = flows
-    flowStyle = null
-    clearCross()
-    const done = await paintFlows(true)
-    if (!done) return false
-    if (final && (showCrossings || (highlightMode && focusRecord))) recolorFlows()
-    return true
+    return paintFlows(true)
   }
 
   function flowsToSvg() {
     if (flowData.length === 0) return ''
-    const style = flowStyle ?? defaultFlowStyle()
-    const list = style.order ? [...flowData].sort(style.order) : flowData
     const line = d3.line().curve(d3.curveBasis)
     const kk = transform.k / flowTransform.k
     const x = transform.x - flowTransform.x * kk
     const y = transform.y - flowTransform.y * kk
-    const paths = list.map(f => `<path d="${line(f.points.map(p => p.point))}" fill="none" stroke="${style.stroke(f)}" stroke-width="${f.weight}" stroke-opacity="${style.opacity(f)}"/>`)
-    return `<g transform="translate(${x}, ${y}) scale(${kk})">${paths.join('')}</g>`
-  }
-
-  function crossToSvg() {
-    if (crossPieces.length === 0) return ''
-    const line = d3.line().curve(d3.curveBasis)
-    const kk = transform.k / flowTransform.k
-    const x = transform.x - flowTransform.x * kk
-    const y = transform.y - flowTransform.y * kk
-    const paths = crossPieces.map(p => `<path d="${line(p.f.points.map(q => q.point))}" pathLength="1000" fill="none" stroke="${p.color}" stroke-width="${p.f.weight}" stroke-dasharray="${dashText(dashFor(p.runs))}" stroke-opacity="${p.opacity}"/>`)
+    const paths = flowData.map(f => `<path d="${line(f.points.map(p => p.point))}" fill="none" stroke="${flowStroke(f, lastFlowMax)}" stroke-width="${f.weight}" stroke-opacity="${FLOW_OPACITY}"/>`)
     return `<g transform="translate(${x}, ${y}) scale(${kk})">${paths.join('')}</g>`
   }
 
@@ -1317,7 +914,7 @@
   async function fetchMerged(chain, request) {
     const records = chain.map(e => e.record)
     const post = await fetch(`${API}/flowmap-merge`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, version: graphVersion, radius: flowRadius, window: flowWindow })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, version: GRAPH_VERSION, radius: flowRadius, window: flowWindow })
     })
     if (!post.ok) throw new Error((await post.json().catch(() => ({}))).detail || `server error ${post.status}`)
     const { key } = await post.json()
@@ -1338,38 +935,20 @@
   }
 
   function moveFlowmap() {
-    if (sideLayerA) {
-      const ks = transform.k / sideFlowTransform.k
-      const move = `translate(${transform.x - sideFlowTransform.x * ks}, ${transform.y - sideFlowTransform.y * ks}) scale(${ks})`
-      sideLayerA.attr('transform', move)
-      sideLayerB.attr('transform', move)
-    }
-    const ka = transform.k / arrivalTransform.k
-    const densityMove = `translate(${transform.x - arrivalTransform.x * ka}, ${transform.y - arrivalTransform.y * ka}) scale(${ka}) translate(${arrivalOrigin.x0}, ${arrivalOrigin.y0})`
-    arrivalLayer.attr('transform', densityMove)
-    heatLayer.attr('transform', densityMove)
+    const k = transform.k / heatTransform.k
+    const move = `translate(${transform.x - heatTransform.x * k}, ${transform.y - heatTransform.y * k}) scale(${k}) translate(${heatOrigin.x0}, ${heatOrigin.y0})`
+    heatLayer.attr('transform', move)
   }
 
   let svgEl = $state()
   let analysisSvgEl = $state()
   let canvasEl = $state()
-  let tip = $state(null)
-  let quadtree = null
-  let hovered = null
-  let detailCache = new Map()
-
-  function findNearestPoint(mx, my) {
-    const [x, y] = transform.invert([mx, my])
-    const found = quadtree.find(x, y, 6 / transform.k)
-    return found ? found.d : null
-  }
-
   let lassoLayer
   let lassoPoints = null
   let lassoJustDone = false
 
   function lassoStart(event) {
-    if (!(event.shiftKey || lassoMode) || !showFlowmaps || neighborMode || compare || readonly || blocked || event.button !== 0) return
+    if (!(event.shiftKey || lassoMode) || readonly || blocked || event.button !== 0) return
     event.stopImmediatePropagation()
     lassoPoints = [d3.pointer(event, svgEl)]
     flowMenu = null
@@ -1409,109 +988,24 @@
     else showAllFlowmaps(items, 'lasso')
   }
 
-  const CROSS_ZONE_PX = 24
-
   const toScreen = p => {
     const [px, py] = projection([p.lon, p.lat])
     return [transform.x + px * transform.k, transform.y + py * transform.k]
   }
 
-  function selectCrossZone(sx, sy, snap) {
-    const chain = flowChain
-    const points = findCrossings(chain, graphVersion).points
-    const peak = findPeak(points, transform, projection, snap ? { x: sx, y: sy, r: CROSS_ZONE_PX * 1.5 } : null)
-    if (!peak) {
-      crossZone = null
-      flowNotice = snap ? 'No crossing near this point' : 'No crossing to select'
-      return
-    }
-    flowNotice = ''
-    const [lon0, lat0] = projection.invert(transform.invert([peak.x, peak.y]))
-    const [lon1, lat1] = projection.invert(transform.invert([peak.x + CROSS_ZONE_PX, peak.y]))
-    const radiusKm = kmBetween(lon0, lat0, lon1, lat1)
-    crossZone = { ...buildCrossZone(points, chain, lon0, lat0, radiusKm), chainKey: chainKey() }
-    const [zx, zy] = toScreen(crossZone)
-    if (zx < 0 || zy < 0 || zx > width || zy > height) {
-      const [px, py] = projection([crossZone.lon, crossZone.lat])
-      svg.transition().duration(500).call(zoom.translateTo, px, py)
-    }
-    drawPoints()
-  }
-
-  export function findCrossMax() { selectCrossZone(0, 0, false) }
-
   function onClick(event) {
     if (lassoJustDone || readonly || blocked) return
     const [mx, my] = d3.pointer(event, svgEl)
-    if (crossPick) {
-      crossPick = false
-      selectCrossZone(mx, my, true)
-      return
-    }
-    if (neighborMode) {
-      if (quadtree === null) return
-      const d = findNearestPoint(mx, my)
-      if (d !== null) focus = d
-    } else if (showFlowmaps) {
-      onFlowClick(mx, my)
-    }
-  }
-
-  function drawRadius(center) {
-    if (center === null) {
-      neighborLayer.attr('d', null)
-      return
-    }
-    const circle = d3.geoCircle().center([center.lon, center.lat]).radius(radius / 111.2)
-    neighborLayer.attr('d', path(circle()))
-  }
-
-  function onMouseMove(event) {
-    if (!showTips || quadtree === null || compare) return
-    const [mx, my] = d3.pointer(event, svgEl)
-    const d = findNearestPoint(mx, my)
-    if (d === null) {
-      hovered = null
-      tip = null
-      return
-    }
-    if (d !== hovered) {
-      hovered = d
-      loadStationDetail(d)
-    }
-    const detail = detailCache.get(`${d.id}|${ranges}`)
-    tip = { x: mx * scale + offX, y: my * scale + offY, count: d.count, name: detail ? detail.station_id : '', lines: detail ? detail.lines : [] }
-  }
-
-  async function loadStationDetail(d) {
-    const key = `${d.id}|${ranges}`
-    if (detailCache.has(key)) return
-    const response = await fetch(`${API}/station/${d.id}?ranges=${ranges}&species=${species}`)
-    const detail = await response.json()
-    const counts = colorBy === 'month' ? detail.by_month : detail.by_year
-    detail.lines = Object.entries(counts).map(([k, n]) => `${colorBy === 'month' ? MONTHS[k - 1] : k} : ${n}`)
-    detailCache.set(key, detail)
-    if (hovered === d && tip) tip = { ...tip, name: detail.station_id, lines: detail.lines }
-  }
-
-  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-  function valueName(v) {
-    return colorBy === 'month' ? MONTHS[v - 1] : v
+    onFlowClick(mx, my)
   }
 
   let width = 0
   let height = 0
   let projection
   let path
-  let hexLayer
-  let arrivalLayer
-  let arrivalG
   let heatG
   let heatLayer
   let lastFlowMax = 1
-  let neighborLayer
   let ctx
   let ratio = 1
   let drawn = []
@@ -1546,18 +1040,16 @@
     scale = Math.min(rect.width / width, rect.height / height)
     offX = (rect.width - width * scale) / 2
     offY = (rect.height - height * scale) / 2
-    updateSideClips()
     ratio = window.devicePixelRatio || 1
     const w = Math.round(rect.width * ratio)
     const h = Math.round(rect.height * ratio)
     const flowsLost = !!flowCanvasEl && (flowCanvasEl.width !== w || flowCanvasEl.height !== h)
-    for (const c of [flowCanvasEl, crossCanvasEl, canvasEl, bgEl]) {
+    for (const c of [flowCanvasEl, canvasEl, bgEl]) {
       if (c && (c.width !== w || c.height !== h)) { c.width = w; c.height = h }
     }
     drawBackground()
     drawPoints()
     if (flowsLost && flowData.length > 0) paintFlows(true)
-    if (flowsLost && crossPieces.length > 0) paintCross(true)
   }
 
   let bgDrawnAt = d3.zoomIdentity
@@ -1576,7 +1068,6 @@
     if (bgEl) bgEl.style.transform = cssFrom(bgDrawnAt)
     if (canvasEl) canvasEl.style.transform = cssFrom(pointsDrawnAt)
     if (flowCanvasEl) flowCanvasEl.style.transform = cssFrom(flowPaintedAt)
-    if (crossCanvasEl) crossCanvasEl.style.transform = cssFrom(crossPaintedAt)
     if (!settleTimer) settleTimer = setTimeout(settleCanvases, 100)
   }
 
@@ -1590,7 +1081,6 @@
   function settleAll() {
     settleCanvases()
     if (flowData.length > 0 && transform.k === flowTransform.k) paintFlows(true)
-    if (crossPieces.length > 0 && transform.k === flowTransform.k) paintCross(true)
   }
 
   function drawBackground() {
@@ -1660,7 +1150,6 @@
     path = d3.geoPath(projection)
 
     svg = d3.select(svgEl).attr('viewBox', `0 0 ${width} ${height}`)
-    const zoomGroup = svg.append('g')
 
     const coastKey = `${width}x${height}`
     let coast = coastCache.get(coastKey)
@@ -1678,30 +1167,9 @@
     borders2D = coast.borders2D
     bgCtx = bgEl.getContext('2d')
 
-    hexLayer = zoomGroup.append('g')
-      .attr('pointer-events', 'none')
-
-    neighborLayer = zoomGroup.append('path')
-      .attr('fill', MAP.radiusFill)
-      .attr('stroke', MAP.radiusStroke)
-      .attr('stroke-dasharray', '4 3')
-      .attr('vector-effect', 'non-scaling-stroke')
-      .attr('pointer-events', 'none')
-
-    arrivalLayer = svg.append('g')
-      .attr('pointer-events', 'none')
     const analysisSvg = d3.select(analysisSvgEl).attr('viewBox', `0 0 ${width} ${height}`)
     heatLayer = analysisSvg.append('g').attr('pointer-events', 'none')
     heatG = heatLayer.append('g')
-    arrivalG = arrivalLayer.append('g')
-
-    const defs = svg.append('defs')
-    sideClipA = defs.append('clipPath').attr('id', 'side-clip-a').append('rect')
-    sideClipB = defs.append('clipPath').attr('id', 'side-clip-b').append('rect')
-    const outerA = svg.append('g').attr('clip-path', 'url(#side-clip-a)').attr('pointer-events', 'none')
-    const outerB = svg.append('g').attr('clip-path', 'url(#side-clip-b)').attr('pointer-events', 'none')
-    sideLayerA = outerA.append('g')
-    sideLayerB = outerB.append('g')
 
     lassoLayer = analysisSvg.append('path')
       .attr('fill', 'rgba(214, 39, 40, 0.08)')
@@ -1711,14 +1179,12 @@
 
     ctx = canvasEl.getContext('2d')
     flowCtx = flowCanvasEl.getContext('2d')
-    crossCtx = crossCanvasEl.getContext('2d')
 
     zoom = d3.zoom()
-      .filter(event => !((event.shiftKey || lassoMode) && showFlowmaps && !neighborMode && !compare && event.type !== 'wheel') && (!event.ctrlKey || event.type === 'wheel') && !event.button)
+      .filter(event => !((event.shiftKey || lassoMode) && event.type !== 'wheel') && (!event.ctrlKey || event.type === 'wheel') && !event.button)
       .scaleExtent([1, 256])
       .translateExtent([[0, 0], [width, height]])
       .on('zoom', event => {
-        zoomGroup.attr('transform', event.transform)
         transform = event.transform
         zoomK = event.transform.k
         zoomed = transform.k !== 1 || transform.x !== 0 || transform.y !== 0
@@ -1737,9 +1203,7 @@
 
     svg.call(zoom)
     svg.on('mousedown.lasso', lassoStart, true)
-    svg.on('mousemove.tip', onMouseMove)
-    svg.on('mouseleave.tip', () => { hovered = null; tip = null })
-    svg.on('click.neighbor', onClick)
+    svg.on('click.map', onClick)
 
     resize()
     const observer = new ResizeObserver(resize)
@@ -1805,21 +1269,21 @@
       ctx.strokeStyle = POINT_STROKE
     }
     const isShown = id => chainStations.has(id) || menuStations.has(id) || (editing && flowByStation.has(id))
-    const startPoint = (sx, sy, ringColor) => {
+    const startPoint = (sx, sy) => {
       ctx.fillStyle = FADED_POINT
       normalStroke()
       circle(sx, sy, r)
       ctx.fill()
       ctx.stroke()
       ctx.lineWidth = 2 / scale
-      ctx.strokeStyle = ringColor
+      ctx.strokeStyle = REF_STROKE
       circle(sx, sy, r * 1.8)
       ctx.stroke()
     }
-    const neighborPoint = (sx, sy, weight, strokeColor) => {
+    const neighborPoint = (sx, sy, weight) => {
       ctx.fillStyle = candidateColor(weight)
       ctx.lineWidth = 1.5 / scale
-      ctx.strokeStyle = strokeColor
+      ctx.strokeStyle = '#222'
       circle(sx, sy, r * 1.3)
       ctx.fill()
       ctx.stroke()
@@ -1827,130 +1291,53 @@
 
     ctx.setTransform(ratio * scale, 0, 0, ratio * scale, ratio * offX, ratio * offY)
     normalStroke()
-
-    let sides
-    if (compare) {
-      sides = [
-        { clip: true, list: [], chain: sideChains.A, cands: sideCandidates.A, color: overlayColors === 'duo' ? duoColor('A') : sideColor('A') },
-        { clip: true, list: [], chain: sideChains.B, cands: sideCandidates.B, color: overlayColors === 'duo' ? duoColor('B') : sideColor('B') },
-      ]
-    } else {
-      sides = [{ clip: false, list: drawn, chain: [], cands: [] }]
-    }
-
-    for (const side of sides) {
-      ctx.save()
-      if (side.clip) {
-        ctx.beginPath()
-        ctx.rect(vb.x0 - r, vb.y0 - r, vb.x1 - vb.x0 + 2 * r, vb.y1 - vb.y0 + 2 * r)
-        ctx.clip()
-      }
-
-      for (const p of side.list) {
-        const sx = transform.x + p.x * transform.k
-        const sy = transform.y + p.y * transform.k
-        if (!isVisible(sx, sy, r)) continue
-        if (hideObs && !isShown(p.d.id)) continue
-        if (flowChain.length > 0 && !candidates.has(p.d.id) && !isShown(p.d.id)) continue
-        ctx.globalAlpha = p.faded ? 0.2 : 1
-        ctx.fillStyle = p.color
-        circle(sx, sy, r)
-        ctx.fill()
-        ctx.stroke()
-      }
-
-      for (const c of side.cands) {
-        const [sx, sy] = toScreen(c)
-        if (!isVisible(sx, sy, 2 * r)) continue
-        ctx.globalAlpha = 1
-        neighborPoint(sx, sy, c.weight, side.color)
-      }
-      normalStroke()
-
-      const seenStart = new Set()
-      for (const e of side.chain) {
-        if (seenStart.has(e.id)) continue
-        seenStart.add(e.id)
-        const [sx, sy] = toScreen(e.anchor)
-        if (!isVisible(sx, sy, r)) continue
-        ctx.globalAlpha = 1
-        startPoint(sx, sy, side.color)
-      }
-      ctx.restore()
-    }
     ctx.globalAlpha = 1
 
-    if (showFlowmaps && !neighborMode && !compare) {
-      for (const p of drawn) {
-        const id = p.d.id
-        if (!flowByStation.has(id) && !chainStations.has(id)) continue
-        if (hideObs && !chainStations.has(id) && !(editing && flowByStation.has(id))) continue
-        const sx = transform.x + p.x * transform.k
-        const sy = transform.y + p.y * transform.k
-        if (!isVisible(sx, sy, r)) continue
-
-        if (chainStations.has(id) || id === hoveredStation) {
-          ctx.lineWidth = 2 / scale
-          circle(sx, sy, r * 1.8)
-          ctx.strokeStyle = id === hoveredStation ? FLOWMAP_STROKE : REF_STROKE
-          ctx.stroke()
-        }
-        if (highlightMode && focusRecord && flowChain.some(e => e.record === focusRecord && e.id === id)) {
-          ctx.lineWidth = 3 / scale
-          circle(sx, sy, r * 2.5)
-          ctx.strokeStyle = '#4338ca'
-          ctx.stroke()
-        }
-      }
-
-      const present = new Set(drawn.map(p => p.d.id))
-      const done = new Set()
-      for (const e of flowChain) {
-        if (present.has(e.id) || done.has(e.id)) continue
-        done.add(e.id)
-        const [sx, sy] = toScreen(e.anchor)
-        if (!isVisible(sx, sy, r)) continue
-        startPoint(sx, sy, REF_STROKE)
-      }
-      normalStroke()
+    for (const p of drawn) {
+      const sx = transform.x + p.x * transform.k
+      const sy = transform.y + p.y * transform.k
+      if (!isVisible(sx, sy, r)) continue
+      if (hideObs && !isShown(p.d.id)) continue
+      if (flowChain.length > 0 && !candidates.has(p.d.id) && !isShown(p.d.id)) continue
+      ctx.fillStyle = p.color
+      circle(sx, sy, r)
+      ctx.fill()
+      ctx.stroke()
     }
+
+    for (const p of drawn) {
+      const id = p.d.id
+      if (!chainStations.has(id) && id !== hoveredStation) continue
+      const sx = transform.x + p.x * transform.k
+      const sy = transform.y + p.y * transform.k
+      if (!isVisible(sx, sy, r)) continue
+      ctx.lineWidth = 2 / scale
+      circle(sx, sy, r * 1.8)
+      ctx.strokeStyle = id === hoveredStation ? FLOWMAP_STROKE : REF_STROKE
+      ctx.stroke()
+    }
+
+    const present = new Set(drawn.map(p => p.d.id))
+    const done = new Set()
+    for (const e of flowChain) {
+      if (present.has(e.id) || done.has(e.id)) continue
+      done.add(e.id)
+      const [sx, sy] = toScreen(e.anchor)
+      if (!isVisible(sx, sy, r)) continue
+      startPoint(sx, sy)
+    }
+    normalStroke()
 
     for (const found of candidates.values()) {
       if (found.lat == null) continue
       const [sx, sy] = toScreen(found)
       if (!isVisible(sx, sy, 2 * r)) continue
-      neighborPoint(sx, sy, found.weight, '#222')
+      neighborPoint(sx, sy, found.weight)
     }
     normalStroke()
-
-    if (crossZone && showCrossHeat && crossZone.chainKey === chainKeyNow) {
-      const [sx, sy] = toScreen(crossZone)
-      const edge = { lon: crossZone.lon + crossZone.radius_km / (111.2 * Math.cos(crossZone.lat * Math.PI / 180)), lat: crossZone.lat }
-      const zoneRadius = Math.max(Math.abs(toScreen(edge)[0] - sx), 8)
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 5 / scale
-      circle(sx, sy, zoneRadius)
-      ctx.stroke()
-      ctx.strokeStyle = '#d6249f'
-      ctx.lineWidth = 2.5 / scale
-      circle(sx, sy, zoneRadius)
-      ctx.stroke()
-      ctx.fillStyle = '#d6249f'
-      circle(sx, sy, 3)
-      ctx.fill()
-    }
-
-    const refPoint = drawn.find(p => p.isRef)
-    if (refPoint) {
-      ctx.lineWidth = 2 / scale
-      ctx.strokeStyle = REF_STROKE
-      circle(transform.x + refPoint.x * transform.k, transform.y + refPoint.y * transform.k, r * 1.8)
-      ctx.stroke()
-    }
   }
 
   let pointsRequest = 0
-  let hexRequest = 0
 
   async function loadPoints() {
     pointsRequest++
@@ -1958,20 +1345,9 @@
 
     const topLeft = projection.invert(transform.invert([0, 0]))
     const bottomRight = projection.invert(transform.invert([width, height]))
-
-    const center = focus
-    const active = neighborMode && center !== null
-
     if (![...topLeft, ...bottomRight].every(Number.isFinite)) return
-    let newView
-    if (active) {
-      newView = { center_lat: center.lat, center_lon: center.lon, radius }
-    } else {
-      newView = { lat_max: topLeft[1], lon_min: topLeft[0], lat_min: bottomRight[1], lon_max: bottomRight[0] }
-    }
+    const newView = { lat_max: topLeft[1], lon_min: topLeft[0], lat_min: bottomRight[1], lon_max: bottomRight[0] }
     if (JSON.stringify(newView) !== JSON.stringify(view)) view = newView
-
-    if (active && refDate === null) return
 
     const vb = visibleBox()
     const mx = (vb.x1 - vb.x0) / 2
@@ -1983,78 +1359,19 @@
       + `&lat_max=${loadTopLeft[1]}&lon_min=${loadTopLeft[0]}`
       + `&lat_min=${loadBottomRight[1]}&lon_max=${loadBottomRight[0]}`
 
-    let points = []
-    let neighbors = []
-    if (active) {
-      const neighborsUrl = `${API}/neighbors/${center.id}?ref=${refDate}&radius=${radius}&window=${windowDays}&species=${species}`
-      const [r1, r2] = await Promise.all([fetch(stationsUrl), fetch(neighborsUrl)])
-      points = await r1.json()
-      neighbors = await r2.json()
-    } else {
-      const response = await fetch(stationsUrl)
-      points = await response.json()
-    }
+    const response = await fetch(stationsUrl)
+    const points = await response.json()
     if (myRequest !== pointsRequest) return
 
-    drawRadius(active ? center : null)
-
-    const neighborIds = new Set(neighbors.map(d => d.id))
-    const background = points.filter(d => !neighborIds.has(d.id))
-
     maxCount = d3.max(points, d => d.count) || 1
-    const byCount = pointColorizer({ colorBy, colorValues, maxCount })
-    const pointColor = d => sideTint ? (overlayColors === 'duo' ? duoColor(sideTint) : sideColor(sideTint)) : byCount(d)
-
-    function makePoint(d, color, faded) {
+    const color = countColorScale(maxCount)
+    points.sort((a, b) => a.count - b.count)
+    drawn = points.map(d => {
       const [x, y] = projection([d.lon, d.lat])
-      return { x, y, color, d, faded, isRef: active && d.id === center.id }
-    }
-
-    background.sort((a, b) => a.count - b.count)
-    neighbors.sort((a, b) => b.gap - a.gap)
-
-    drawn = [
-      ...background.map(d => makePoint(d, active ? FADED_POINT : pointColor(d), active)),
-      ...neighbors.map(d => makePoint(d, gapColor(d.gap, windowDays), false))
-    ]
-
-    quadtree = d3.quadtree().x(p => p.x).y(p => p.y).addAll(drawn)
-    detailCache = new Map()
-    hovered = null
-    tip = null
+      return { x, y, color: color(d.count), d }
+    })
     drawPoints()
   }
-
-  async function loadHexagons() {
-    hexRequest++
-    const myRequest = hexRequest
-    if (!showHex) {
-      hexLayer.selectAll('path').remove()
-      return
-    }
-    const url = `${API}/hexagons/${getResolution()}?ranges=${ranges}&species=${species}`
-    const response = await fetch(url)
-    const hexagons = await response.json()
-    if (myRequest !== hexRequest) return
-    const color = countColorScale(d3.max(hexagons, d => d.count))
-    hexLayer.selectAll('path')
-      .data(hexagons)
-      .join('path')
-      .attr('d', d => path({ type: 'Polygon', coordinates: [d.boundary] }))
-      .attr('fill', d => color(d.count))
-      .attr('fill-opacity', 0.6)
-      .attr('stroke', MAP.hexStroke)
-      .attr('stroke-width', 0.5)
-      .attr('vector-effect', 'non-scaling-stroke')
-  }
-  $effect(() => {
-    showHex
-    if (hexLayer) untrack(() => loadHexagons())
-  })
-
-  $effect(() => {
-    if (!showTips) tip = null
-  })
 
   function deferHeavy(work) {
     pending++
@@ -2064,9 +1381,8 @@
   }
 
   $effect(() => {
-    showArrivals
     showCrossHeat
-    if (ctx) untrack(() => deferHeavy(() => drawArrivals()))
+    if (ctx) untrack(() => deferHeavy(() => drawHeat()))
   })
 
   let theme = $derived.by(() => { setDark(dark); return dark })
@@ -2076,46 +1392,12 @@
     setDark(dark)
     if (!ctx) return
     untrack(() => {
-      arrivalKey = ''
-      neighborLayer.attr('fill', MAP.radiusFill).attr('stroke', MAP.radiusStroke)
-      drawRadius(focus && neighborMode ? focus : null)
+      heatKey = ''
       drawBackground()
-      recolorFlows()
-      drawArrivals()
-      drawSides()
+      paintFlows()
+      drawHeat()
       loadPoints()
-      loadHexagons()
     })
-  })
-
-  $effect(() => {
-    compare
-    leftChoice
-    rightChoice
-    if (ctx) untrack(() => {
-      if (!compare) {
-        sideChains = { A: [], B: [] }
-        drawSides()
-        drawPoints()
-        return
-      }
-      if (flowChain.length > 0) clearFlowmap()
-      chooseSide('A', leftChoice)
-      chooseSide('B', rightChoice)
-    })
-  })
-
-  $effect(() => {
-    theme
-    overlayColors
-    if (ctx && compare) untrack(() => { drawSides(); drawPoints() })
-    if (ctx && sideTint) untrack(() => { recolorFlows(); loadPoints() })
-  })
-
-  $effect(() => {
-    crossZone
-    showCrossHeat
-    if (ctx) untrack(() => drawPoints())
   })
 
   let applyingSync = false
@@ -2123,10 +1405,8 @@
   function afterMove() {
     updateCoast()
     if (flowChain.length > 0) drawFlowmap(true)
-    else drawArrivals()
-    if (compare) drawSides()
+    else drawHeat()
     loadPoints()
-    loadHexagons()
   }
   $effect(() => {
     const t = syncTransform
@@ -2145,36 +1425,16 @@
   })
 
   $effect(() => {
-    compare
-    theme
-    if (ctx) untrack(() => { updateSideClips(); drawPoints() })
-  })
-
-  $effect(() => {
     editing
     if (ctx) untrack(() => drawPoints())
   })
 
   $effect(() => {
-    highlightMode
-    if (!highlightMode && focusRecord) focusRecord = null
-    if (flowCtx) untrack(() => { recolorFlows(); drawPoints() })
-  })
-
-  $effect(() => {
-    mergeFlows
     showCrossHeat
-    if (mergeFlows && !showCrossHeat) { flowRadius; flowWindow }
+    if (!showCrossHeat) { flowRadius; flowWindow }
     if (!flowCtx || untrack(() => flowChain.length < 2)) return
     const t = setTimeout(() => untrack(() => drawFlowmap()), 600)
     return () => clearTimeout(t)
-  })
-
-  $effect(() => {
-    monoFlows
-    showCrossings
-    crossMin
-    if (flowCtx) untrack(() => deferHeavy(() => recolorFlows()))
   })
 
   $effect(() => {
@@ -2186,46 +1446,27 @@
   })
 
   $effect(() => {
-    showFlowmaps
     ranges
     species
-    neighborMode
     if (!ctx) return
-    untrack(() => {
-      if (!showFlowmaps || neighborMode) clearFlowmap()
-      if (showFlowmaps && !neighborMode) loadFlowList()
-      else drawPoints()
-    })
+    untrack(() => loadFlowList())
   })
 
   $effect(() => {
     ranges
-    colorBy
     species
-    neighborMode
-    focus
-    refDate
-    radius
-    windowDays
-    if (hexLayer) {
-      untrack(() => {
-        loadPoints()
-        loadHexagons()
-      })
-    }
+    if (heatLayer) untrack(() => loadPoints())
   })
 </script>
 
 <svelte:window onkeydown={onEscape} />
 
-<div class="map-wrapper" class:lasso={lassoMode && showFlowmaps && !neighborMode && !compare && !readonly} class:picking={crossPick} class:overlay-top={overlayTop} class:clipped={clipLeft !== null}>
-  {#if clipLeft !== null}<div class="sea" style="clip-path: inset(0 0 0 {clipLeft}%)"></div>{/if}
-  <canvas bind:this={bgEl} style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
-  <svg bind:this={svgEl} style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></svg>
-  <canvas bind:this={flowCanvasEl} class="flow-canvas" style={(clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%);` : '') + (showCrossHeat ? 'visibility: hidden;' : '')}></canvas>
-  <svg bind:this={analysisSvgEl} class="analysis-svg" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></svg>
-  <canvas bind:this={crossCanvasEl} class="cross-canvas" style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
-  <canvas bind:this={canvasEl} style={clipLeft !== null ? `clip-path: inset(0 0 0 ${clipLeft}%)` : ''}></canvas>
+<div class="map-wrapper" class:lasso={lassoMode && !readonly}>
+  <canvas bind:this={bgEl}></canvas>
+  <svg bind:this={svgEl}></svg>
+  <canvas bind:this={flowCanvasEl} class="flow-canvas" style={showCrossHeat ? 'visibility: hidden;' : ''}></canvas>
+  <svg bind:this={analysisSvgEl} class="analysis-svg"></svg>
+  <canvas bind:this={canvasEl}></canvas>
   {#if flowMenu}
     <div class="flow-menu" style="left: {flowMenu.x}px; top: {flowMenu.y}px">
       <div class="flow-menu-title">
@@ -2251,90 +1492,19 @@
       </ul>
     </div>
   {/if}
-  {#if tip}
-    <div class="tip" style="left: {tip.x + 12}px; top: {tip.y + 12}px">
-      <strong>{tip.count} observation{tip.count > 1 ? 's' : ''}</strong>
-      {#if tip.name}<div class="name">{tip.name}</div>{/if}
-      {#each tip.lines as line}
-        <div>{line}</div>
-      {/each}
-    </div>
-  {/if}
   {#if blocked}<div class="veil" role="status"><div class="veil-box">
       <span class="spinner big"></span>
       Loading…
     </div></div>{/if}
-  {#if pending > 0 && !legendSide && (readonly || compare)}
-    <div class="loading" role="status"><span class="spinner"></span>Loading…</div>
-  {/if}
   {#key theme}
-  {#if !legendHidden}
   <div class="legends" class:right={legendSide === 'right'} class:blocked>
-    {#if legendRows}
-      {#each legendRows as row}
-        <div class="legend">
-          <span class="title" style="color: {row.color}; font-weight: bold">{row.side}</span>
-          <span class="val">{#if row.dot}<i class="dot" style="background: {row.color}"></i>{/if}{row.label}</span>
-        </div>
-        {#if row.gradient}
-          <div class="legend">
-            <span class="title">Time · {row.side}</span>
-            <span class="lo">start</span>
-            <div class="bar" style="background: {row.gradient}"></div>
-            <span>end</span>
-          </div>
-        {/if}
-      {/each}
-    {:else}
     {#if title}
       <div class="legend">
         <span class="title">Choice</span>
         <span class="val">{title}</span>
       </div>
     {/if}
-    {#if compare}
-      {#each [0, 1] as k}
-        {#if overlayColors === 'duo'}
-          <div class="legend">
-            <span class="title">{sideLabels[k].split(' · ').slice(0, 2).join(' · ') || 'None'}</span>
-            <span class="val"><i class="dot" style="background: {duoColor(k === 0 ? 'A' : 'B')}"></i>{sideLabels[k].split(' · ').slice(2).join(' · ')}</span>
-          </div>
-        {:else}
-          <div class="legend">
-            <span class="title">{sideLabels[k].split(' · ').slice(0, 2).join(' · ') || 'None'}</span>
-            <span class="lo">start</span>
-            <div class="bar" style="background: {sideGradient(k === 0 ? 'A' : 'B')}"></div>
-            <span>end</span>
-          </div>
-        {/if}
-      {/each}
-    {:else if sideTint && flowShown}
-      {#if overlayColors === 'duo'}
-        <div class="legend">
-          <span class="title">Flowmaps</span>
-          <span class="val"><i class="dot" style="background: {duoColor(sideTint)}"></i>one color for this side</span>
-        </div>
-      {:else}
-        <div class="legend">
-          <span class="title">Days since 1st observation</span>
-          <span class="lo">0</span>
-          <div class="bar" style="background: {sideGradient(sideTint)}"></div>
-          <span>{flowMaxTime}</span>
-        </div>
-      {/if}
-    {:else if sideTint && !flowShown}
-      <div class="legend">
-        <span class="title">Stations</span>
-        <span class="val"><i class="dot" style="background: {overlayColors === 'duo' ? duoColor(sideTint) : sideColor(sideTint)}"></i>one color for this side</span>
-      </div>
-    {:else if flowShown && showCrossHeat}
-    {:else if flowShown && showCrossings}
-    {:else if flowShown && monoFlows}
-      <div class="legend">
-        <span class="title">Flowmaps</span>
-        <span class="swatch"><i style="background: {FLOW_MONO}"></i>single color</span>
-      </div>
-    {:else if flowShown}
+    {#if flowShown && !showCrossHeat}
       <div class="legend">
         <span class="title">Days since 1st observation</span>
         <span class="lo">0</span>
@@ -2342,46 +1512,12 @@
         <span>{flowMaxTime}</span>
       </div>
     {/if}
-    {#if highlightMode && focusInfo}
-      <div class="legend">
-        <span class="title">Highlighted flowmap</span>
-        <span class="val">{focusInfo.date ?? 'No date'} · {focusInfo.species}</span>
-      </div>
-      <div class="legend">
-        <span class="title">Crossings with the others</span>
-        <span class="lo">2</span>
-        <div class="bar" style="background: {crossingGradient()}"></div>
-        <span>{Math.max(crossMax, 3)} flowmaps</span>
-      </div>
-    {:else if highlightMode && flowShown && flowChain.length > 1}
-      <div class="legend">
-        <span class="title">Highlight</span>
-        <span class="val">click a station with a {dark ? 'white' : 'black'} ring</span>
-      </div>
-    {/if}
-    {#if showCrossings && analysisShown && !(highlightMode && focusInfo)}
-      <div class="legend">
-        <span class="title">Flowmap crossings</span>
-        <span class="lo">{crossMin}</span>
-        <div class="bar" style="background: {crossingGradient()}"></div>
-        <span>{Math.max(crossMax, crossMin)} flowmaps</span>
-      </div>
-    {/if}
-    {#if showCrossHeat && analysisShown}
+    {#if showCrossHeat && flowShown}
       <div class="legend">
         <span class="title">Crossing density</span>
         <span class="lo">low</span>
         <div class="bar" style="background: {crossingHeatGradient()}"></div>
         <span>high</span>
-      </div>
-    {/if}
-    {#if showArrivals && analysisShown}
-      <div class="legend">
-        <span class="title">Arrival density</span>
-        <span class="lo">low</span>
-        <div class="bar" style="background: {arrivalGradient()}"></div>
-        <span>high</span>
-        <span class="swatch extra"><i style="background: {arrivalColor(0.3)}; border-radius: 50%"></i>isolated end</span>
       </div>
     {/if}
     {#if candidateCount > 0}
@@ -2392,31 +1528,7 @@
         <span>strong</span>
       </div>
     {/if}
-    {#if compare || flowShown || sideTint}
-    {:else if neighborMode && focus}
-      <div class="legend">
-        <span class="title">Gap to reference date</span>
-        <span class="lo">0 d</span>
-        <div class="bar" style="background: {gapGradient(windowDays)}"></div>
-        <span>± {windowDays} d</span>
-      </div>
-    {:else if colorBy !== null}
-      <div class="legend">
-        {#if colorBy === 'selection'}
-          <span class="title">Selections</span>
-          <span class="swatches">
-            {#each selectionLabels as text, i}
-              <span class="swatch"><i style="background: {selectionColor(i)}"></i>{text}</span>
-            {/each}
-          </span>
-        {:else}
-          <span class="title">{colorBy === 'month' ? 'Month' : 'Year'}</span>
-          <span class="lo">{valueName(colorValues[0])}</span>
-          <div class="bar" style="background: {categoryGradient(colorBy)}"></div>
-          <span>{valueName(colorValues[colorValues.length - 1])}</span>
-        {/if}
-      </div>
-    {:else}
+    {#if !flowShown}
       <div class="legend">
         <span class="title">Observations per station</span>
         <span class="lo">0</span>
@@ -2424,9 +1536,7 @@
         <span>{maxCount}</span>
       </div>
     {/if}
-    {/if}
   </div>
-  {/if}
   {/key}
 </div>
 
@@ -2446,15 +1556,6 @@
   canvas,
   svg {
     -webkit-user-drag: none;
-  }
-  .tip {
-    position: absolute;
-    pointer-events: none;
-    padding: 4px 8px;
-    background: rgba(30, 30, 30, 0.9);
-    color: #fff;
-    font-size: 12px;
-    z-index: 2;
   }
   .flow-menu {
     position: absolute;
@@ -2527,26 +1628,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .tip .name {
-    opacity: 0.7;
-    font-size: 11px;
-  }
-  .loading {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    z-index: 4;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 10px;
-    border-radius: 14px;
-    background: var(--overlay-strong);
-    color: var(--text);
-    font-size: 12px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
-    pointer-events: none;
-  }
   .veil {
     position: absolute;
     inset: 0;
@@ -2610,51 +1691,16 @@
   .legend .lo {
     text-align: right;
   }
-  .legend > .swatch,
-  .legend > .val,
-  .legend .swatches {
+  .legend > .val {
     grid-column: 2 / -1;
   }
-  .map-wrapper.lasso :global(svg), .map-wrapper.picking :global(svg) { cursor: crosshair; }
-  .map-wrapper.overlay-top { background: transparent; }
-  .map-wrapper.clipped { background: transparent; }
-  .map-wrapper.clipped { pointer-events: none; }
-  .map-wrapper.clipped > svg { pointer-events: auto; }
-  .map-wrapper > .sea {
-    position: absolute;
-    inset: 0;
-    background: var(--sea);
-  }
-  .map-wrapper.overlay-top canvas:first-of-type { display: none; }
+  .map-wrapper.lasso :global(svg) { cursor: crosshair; }
   .legends.right { left: auto; right: 10px; }
   .legend .val {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text);
-  }
-  .legend .dot {
-    display: inline-block;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    margin-right: 5px;
-  }
-  .swatches {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px 8px;
-  }
-  .swatch {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-  }
-  .swatch i {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    border: 1px solid var(--muted);
   }
   .bar {
     width: 90px;
@@ -2671,8 +1717,7 @@
     transform-origin: 0 0;
     will-change: transform;
   }
-  svg.analysis-svg,
-  .map-wrapper.clipped > svg.analysis-svg {
+  svg.analysis-svg {
     pointer-events: none;
   }
 </style>

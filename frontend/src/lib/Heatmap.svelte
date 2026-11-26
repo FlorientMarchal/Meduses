@@ -1,7 +1,7 @@
 <script>
   import * as d3 from 'd3'
   import { API_URL } from './config.js'
-  import { NO_DATA, selectionColor, heatCountScale, heatCountGradient, setDark } from './colors.js'
+  import { NO_DATA, heatCountScale, heatCountGradient, setDark } from './colors.js'
 
   const API = API_URL
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -10,7 +10,7 @@
   const CELL_W = 12
   const LABEL_PX = 46
 
-  let { selections, multiple, onselect, view = null, species = '', yearFirst, yearLast, dark = false, marks = [] } = $props()
+  let { selections, onselect, view = null, species = '', yearFirst, yearLast, dark = false } = $props()
 
   let years = $derived(d3.range(yearFirst, yearLast + 1))
   let counts = $state({})
@@ -92,14 +92,11 @@
 
   let frames = $derived.by(() => {
     if (dragRect === null) return selections
-    if (multiple) return [...selections, dragRect]
     return [dragRect]
   })
 
-  let lit = $derived(marks.length > 0 ? [] : frames)
-
   function isSelected(year, m) {
-    return lit.some(r => year >= r.y1 && year <= r.y2 && m >= r.m1 && m <= r.m2)
+    return frames.some(r => year >= r.y1 && year <= r.y2 && m >= r.m1 && m <= r.m2)
   }
 
   let svgEl = $state()
@@ -227,14 +224,8 @@
     const single = rect.y1 === rect.y2 && rect.m1 === rect.m2
     const already = selections.some(r => isSameRectangle(r, rect))
 
-    if (multiple) {
-      if (already && single) onselect(selections.filter(r => !isSameRectangle(r, rect)))
-      else if (already) return
-      else onselect([...selections, rect])
-    } else {
-      if (already && single && selections.length === 1) onselect([])
-      else onselect([rect])
-    }
+    if (already && single && selections.length === 1) onselect([])
+    else onselect([rect])
   }
 </script>
 
@@ -251,14 +242,14 @@
     <text x={LEFT - 3} y={yearRow + cellH - 1} text-anchor="end">Year</text>
 
     {#each years as year, i}
-      {#each MONTHS as name, m}
+      {#each MONTHS as _, m}
         <rect
           x={LEFT + i * CELL_W}
           y={m * cellH}
           width={CELL_W - 0.5}
           height={cellH - 0.5}
           fill={cellColor(year, m + 1)}
-          fill-opacity={lit.length === 0 || isSelected(year, m + 1) ? 1 : 0.25}
+          fill-opacity={frames.length === 0 || isSelected(year, m + 1) ? 1 : 0.25}
         />
       {/each}
 
@@ -268,7 +259,7 @@
         width={CELL_W - 0.5}
         height={cellH - 0.5}
         fill={yearCellColor(year)}
-        fill-opacity={lit.length === 0 || lit.some(r => year >= r.y1 && year <= r.y2) ? 1 : 0.25}
+        fill-opacity={frames.length === 0 || frames.some(r => year >= r.y1 && year <= r.y2) ? 1 : 0.25}
       />
 
       {#if year === hoverYear || (showYear(year) && (hoverYear === null || Math.abs(year - hoverYear) >= yearStep))}
@@ -277,20 +268,12 @@
       {/if}
     {/each}
 
-    {#each marks.length > 0 ? [] : frames as r, i}
-      <rect class="frame" style={multiple ? `stroke: ${selectionColor(i)}` : ''}
+    {#each frames as r}
+      <rect class="frame"
         x={LEFT + (r.y1 - years[0]) * CELL_W}
         y={(r.m1 - 1) * cellH}
         width={(r.y2 - r.y1 + 1) * CELL_W - 0.5}
         height={(r.m2 - r.m1 + 1) * cellH - 0.5} />
-    {/each}
-
-    {#each marks as r}
-      <rect class="mark" style="stroke: {r.color}" rx="0.8"
-        x={LEFT + (r.y1 - years[0]) * CELL_W - 0.3}
-        y={(r.m1 - 1) * cellH - 0.3}
-        width={(r.y2 - r.y1 + 1) * CELL_W + 0.1}
-        height={(r.m2 - r.m1 + 1) * cellH + 0.1} />
     {/each}
 
     {#if hoverYear !== null}
@@ -378,11 +361,6 @@
   rect:hover {
     stroke: var(--text);
     stroke-width: 0.8;
-  }
-  rect.mark {
-    fill: none;
-    stroke-width: 1.1;
-    pointer-events: none;
   }
   rect.frame {
     fill: none;

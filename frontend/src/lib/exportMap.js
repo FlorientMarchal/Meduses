@@ -10,16 +10,9 @@ export class SvgContext {
     this.lineWidth = 1
     this.globalAlpha = 1
     this.m = [1, 0, 0, 1, 0, 0]
-    this.stack = []
     this.arcs = []
   }
   setTransform(a, b, c, d, e, f) { this.m = [a, b, c, d, e, f] }
-  save() { this.stack.push({ m: [...this.m], fillStyle: this.fillStyle, strokeStyle: this.strokeStyle, lineWidth: this.lineWidth, globalAlpha: this.globalAlpha }) }
-  restore() { Object.assign(this, this.stack.pop() ?? {}) }
-  clearRect() {}
-  setLineDash() {}
-  rect() {}
-  clip() {}
   beginPath() { this.arcs = [] }
   arc(x, y, r) { this.arcs.push([x, y, r]) }
   circles(fill) {
@@ -85,12 +78,6 @@ function legendToSvg(root, origin, defs, prefix) {
             defs.push(`<linearGradient id="${id}" x1="0" x2="1" y1="0" y2="0">${stops.map(s => `<stop offset="${s.at}%" stop-color="${esc(s.color)}"/>`).join('')}</linearGradient>`)
           }
           out.push(`<rect x="${num(r.x)}" y="${num(r.y)}" width="${num(r.w)}" height="${num(r.h)}" fill="${stops ? `url(#${id})` : esc(st.backgroundColor)}"/>`)
-        } else if (node.tagName === 'I') {
-          const round = parseFloat(st.borderRadius) > 0 || st.borderRadius.includes('%')
-          const stroke = parseFloat(st.borderTopWidth) > 0 ? ` stroke="${esc(st.borderTopColor)}" stroke-width="${st.borderTopWidth}"` : ''
-          out.push(round
-            ? `<ellipse cx="${num(r.x + r.w / 2)}" cy="${num(r.y + r.h / 2)}" rx="${num(r.w / 2)}" ry="${num(r.h / 2)}" fill="${esc(st.backgroundColor)}"${stroke}/>`
-            : `<rect x="${num(r.x)}" y="${num(r.y)}" width="${num(r.w)}" height="${num(r.h)}" fill="${esc(st.backgroundColor)}"${stroke}/>`)
         } else walk(node)
       }
     }
@@ -120,25 +107,19 @@ export function buildParts(parts) {
   const FLOWS = '__flows__'
   if (parts.flowPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', FLOWS); clone.appendChild(mark) }
   if (parts.analysisSvgEl) for (const node of parts.analysisSvgEl.childNodes) clone.appendChild(node.cloneNode(true))
-  if (parts.crossPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', '__cross__'); clone.appendChild(mark) }
   const defs = []
   const origin = parts.wrapperEl.getBoundingClientRect()
   const legend = legendToSvg(parts.wrapperEl, origin, defs, prefix)
   const m = parts.mapStyle
-  let map = (parts.transparent ? '' : `<rect width="${num(W)}" height="${num(H)}" fill="${esc(parts.sea)}"/>`
+  let map = (`<rect width="${num(W)}" height="${num(H)}" fill="${esc(parts.sea)}"/>`
     + `<g transform="matrix(${k} 0 0 ${k} ${num(tx)} ${num(ty)})">`
     + `<path d="${parts.land}" fill="${esc(m.land)}" stroke="${esc(m.landStroke)}" stroke-width="${1 / k}"/>`
     + `<path d="${parts.borders}" fill="none" stroke="${esc(m.border)}" stroke-width="${0.5 / k}" stroke-dasharray="${3 / k} ${2 / k}"/>`
     + `</g>`)
-    + shorten(prefixIds(new XMLSerializer().serializeToString(clone).replace(/ xmlns="[^"]*"/, '').replace(/<g id="__flows__"\s*\/>|<g id="__flows__"><\/g>/, () => parts.flowPaths || '').replace(/<g id="__cross__"\s*\/>|<g id="__cross__"><\/g>/, () => parts.crossPaths || ''), prefix))
+    + shorten(prefixIds(new XMLSerializer().serializeToString(clone).replace(/ xmlns="[^"]*"/, '').replace(/<g id="__flows__"\s*\/>|<g id="__flows__"><\/g>/, () => parts.flowPaths || ''), prefix))
     + `<g>${parts.points}</g>`
   defs.push(`<clipPath id="${prefix}box"><rect width="${num(W)}" height="${num(H)}"/></clipPath>`)
   map = `<g clip-path="url(#${prefix}box)">${map}</g>`
-  if (parts.clipLeft !== null && parts.clipLeft !== undefined) {
-    const x = num(W * parts.clipLeft / 100)
-    defs.push(`<clipPath id="${prefix}clip"><rect x="${x}" y="0" width="${num(W - x)}" height="${num(H)}"/></clipPath>`)
-    map = `<g clip-path="url(#${prefix}clip)">${map}</g>`
-  }
   return { defs: defs.join(''), map, legend: `<g>${legend}</g>` }
 }
 
@@ -148,14 +129,11 @@ export function standalone({ width, height, defs, map, legend }) {
   return open(width, height) + (defs ? `<defs>${defs}</defs>` : '') + map + legend + '</svg>'
 }
 
-export function compose({ width, height, background, panes, bar }) {
+export function compose({ width, height, background, panes }) {
   return open(width, height) + `<defs>${panes.map(p => p.defs).join('')}</defs>`
     + `<rect width="${num(width)}" height="${num(height)}" fill="${esc(background)}"/>`
-    + panes.map(p => `<g transform="translate(${num(p.x)} ${num(p.y)})"${p.blend ? ` style="mix-blend-mode: ${p.blend}"` : ''}>${p.map}</g>`).join('')
+    + panes.map(p => `<g transform="translate(${num(p.x)} ${num(p.y)})">${p.map}</g>`).join('')
     + panes.map(p => `<g transform="translate(${num(p.x)} ${num(p.y)})">${p.legend}</g>`).join('')
-    + (bar === null ? '' : `<g><rect x="${num(bar - 1)}" y="0" width="2" height="${num(height)}" fill="#fff" stroke="rgba(0,0,0,0.35)"/>`
-      + `<rect x="${num(bar - 15)}" y="${num(height / 2 - 10)}" width="30" height="20" rx="10" fill="#fff"/>`
-      + `<path d="M${num(bar - 3)} ${num(height / 2 - 3.5)} L${num(bar - 6.2)} ${num(height / 2)} L${num(bar - 3)} ${num(height / 2 + 3.5)} M${num(bar + 3)} ${num(height / 2 - 3.5)} L${num(bar + 6.2)} ${num(height / 2)} L${num(bar + 3)} ${num(height / 2 + 3.5)}" fill="none" stroke="#555" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></g>`)
     + '</svg>'
 }
 
@@ -185,10 +163,6 @@ function save(blob, name) {
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)
-}
-
-export function downloadText(text, filename, type = 'text/plain') {
-  save(new Blob([text], { type: `${type};charset=utf-8` }), filename)
 }
 
 export function downloadSvg(svg, name) {

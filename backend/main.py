@@ -44,7 +44,6 @@ TRAJECTORIES_CSV = FLOWMAP_DIR / "pelagia_trajectories.csv"
 
 VERSIONS = ["v3"]
 DEFAULT_VERSION = "v3"
-AVOID_LAND = False
 MAX_MERGE = 300
 
 data = None
@@ -144,7 +143,6 @@ def load_data():
         "species_names": species_names,
         "value_to_ids": value_to_ids,
         "value_to_rank": value_to_rank,
-        "boundaries": {},
         "station_ids": station_ids,
         "numbers": numbers,
     }
@@ -327,15 +325,6 @@ def check_record(record, version):
         raise HTTPException(status_code=404, detail="flowmap inconnu")
 
 
-@app.get("/api/flowmap-versions")
-def get_flowmap_versions():
-    result = []
-    for v in VERSIONS:
-        if (flowmap_dir(v) / "index.json").exists():
-            result.append(v)
-    return result
-
-
 @app.get("/api/flowmaps")
 def flowmaps(ranges: str = "", species: str = "", version: str = DEFAULT_VERSION):
     d = load_data()
@@ -449,20 +438,15 @@ def species_list():
 
 
 @app.get("/api/calendar")
-def calendar(lat_max: float = None, lon_min: float = None, lat_min: float = None, lon_max: float = None,
-             center_lat: float = None, center_lon: float = None, radius: float = None,
-             species: str = ""):
-    return compute_calendar(lat_max, lon_min, lat_min, lon_max, center_lat, center_lon, radius, species)
+def calendar(lat_max: float = None, lon_min: float = None, lat_min: float = None, lon_max: float = None, species: str = ""):
+    return compute_calendar(lat_max, lon_min, lat_min, lon_max, species)
 
 
 @lru_cache(maxsize=200)
-def compute_calendar(lat_max, lon_min, lat_min, lon_max, center_lat, center_lon, radius, species):
+def compute_calendar(lat_max, lon_min, lat_min, lon_max, species):
     f = make_filters(species=species)
 
-    if center_lat is not None:
-        station_ids = stations_around(center_lat, center_lon, radius)
-    else:
-        station_ids = stations_in_box(lat_max, lon_min, lat_min, lon_max, exact=True)
+    station_ids = stations_in_box(lat_max, lon_min, lat_min, lon_max, exact=True)
 
     counts = {}
     for station_id in station_ids:
@@ -490,146 +474,8 @@ def stations(res: int, lat_max: float, lon_min: float, lat_min: float, lon_max: 
         if len(obs_list) == 0:
             continue
 
-        by_year = {}
-        by_month = {}
-        by_selection = [0] * len(f["ranges"])
-        count = 0
-        for o in obs_list:
-            count += o["n"]
-            by_year[o["year"]] = by_year.get(o["year"], 0) + o["n"]
-            by_month[o["month"]] = by_month.get(o["month"], 0) + o["n"]
-            for i, r in enumerate(f["ranges"]):
-                if is_in_range(o["year"], o["month"], r):
-                    by_selection[i] += o["n"]
-
         lat, lon = d["coords"][station_id]
-        point = {
-            "id": d["numbers"][station_id],
-            "lat": lat,
-            "lon": lon,
-            "count": count,
-            "year": max(by_year, key=by_year.get),
-            "month": max(by_month, key=by_month.get),
-        }
-        if len(f["ranges"]) > 0:
-            point["sel"] = by_selection.index(max(by_selection))
-        result.append(point)
-    return result
-
-
-@app.get("/api/station/{number}")
-def station_detail(number: int, ranges: str = "", species: str = ""):
-    d = load_data()
-    f = make_filters(ranges=ranges, species=species)
-    station_id = d["station_ids"][number]
-
-    by_year = {}
-    by_month = {}
-    for o in get_obs(station_id, f):
-        by_year[o["year"]] = by_year.get(o["year"], 0) + o["n"]
-        by_month[o["month"]] = by_month.get(o["month"], 0) + o["n"]
-
-    return {"station_id": station_id, "by_year": by_year, "by_month": by_month}
-
-
-@app.get("/api/station/{number}/records")
-def station_records(number: int, ranges: str = "", species: str = ""):
-    d = load_data()
-    f = make_filters(ranges=ranges, species=species)
-    station_id = d["station_ids"][number]
-
-    rows = query(
-        "SELECT record_id, fieldwork_year, fieldwork_month, worms_id FROM Observation WHERE presence_absence = 1 AND station_id = %s",
-        (station_id,)
-    )
-
-    record_ids = []
-    for record_id, year, month, worms_id in rows:
-        o = {"year": year, "month": month, "date": None, "species": str(worms_id)}
-        if matches_filters(o, f):
-            record_ids.append(record_id)
-
-    return {"station_id": station_id, "record_ids": record_ids}
-
-
-@app.get("/api/station/{number}/dates")
-def station_dates(number: int, species: str = ""):
-    d = load_data()
-    f = make_filters(species=species)
-    station_id = d["station_ids"][number]
-
-    counts = {}
-    for o in d["obs_dates"].get(station_id, []):
-        if matches_filters(o, f):
-            counts[o["date"]] = counts.get(o["date"], 0) + o["n"]
-
-    days = sorted(counts, reverse=True)
-    dates = []
-    for day in days:
-        dates.append({"date": day.isoformat(), "count": counts[day]})
-    return {"station_id": station_id, "dates": dates}
-
-
-@app.get("/api/neighbors/{number}")
-def neighbors(number: int, ref: str, radius: float = 50, window: int = 30, species: str = ""):
-    d = load_data()
-    lat, lon = d["coords"][d["station_ids"][number]]
-    ref_date = date.fromisoformat(ref)
-    f = make_filters(species=species, ref_date=ref_date, window=window)
-
-    result = []
-    for station_id in stations_around(lat, lon, radius):
-        lat_station, lon_station = d["coords"][station_id]
-        obs_list = get_obs(station_id, f)
-        if len(obs_list) == 0:
-            continue
-
-        gaps = []
-        count = 0
-        for o in obs_list:
-            gaps.append(abs((o["date"] - ref_date).days))
-            count += o["n"]
-
-        dist = h3.great_circle_distance((lat, lon), (lat_station, lon_station), unit="km")
-        result.append({
-            "id": d["numbers"][station_id],
-            "lat": lat_station,
-            "lon": lon_station,
-            "count": count,
-            "gap": min(gaps),
-            "dist": round(dist, 1),
-        })
-    return result
-
-
-@app.get("/api/hexagons/{res}")
-def hexagons(res: int, ranges: str = "", species: str = ""):
-    return compute_hexagons(res, ranges, species)
-
-
-@lru_cache(maxsize=200)
-def compute_hexagons(res, ranges, species):
-    d = load_data()
-    f = make_filters(ranges=ranges, species=species)
-
-    result = []
-    for cell, station_ids in d["cell_index"][res].items():
-        count = 0
-        for station_id in station_ids:
-            for o in get_obs(station_id, f):
-                count += o["n"]
-        if count == 0:
-            continue
-
-        if cell not in d["boundaries"]:
-            boundary = []
-            for lat, lon in h3.cell_to_boundary(cell):
-                boundary.append([lon, lat])
-            boundary.reverse()
-            boundary.append(boundary[0])
-            d["boundaries"][cell] = boundary
-
-        result.append({"h3": cell, "count": count, "boundary": d["boundaries"][cell]})
+        result.append({"id": d["numbers"][station_id], "lat": lat, "lon": lon, "count": sum(o["n"] for o in obs_list)})
     return result
 
 
@@ -660,8 +506,6 @@ def run_merge(key, records, radius, window):
         command = [sys.executable, str(PIPELINE_SCRIPT), str(TRAJECTORIES_CSV),
                    "--ids-file", str(work / "ids.txt"), "-o", str(work), "--name", "merged", "--no-svg",
                    "--bandwidth-km", f"{radius:g}", "--time-window", f"{window:g}"]
-        if AVOID_LAND:
-            command.append("--avoid-land")
 
         with compute_lock:
             done = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=1800)
