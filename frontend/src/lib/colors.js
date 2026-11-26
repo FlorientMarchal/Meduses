@@ -20,7 +20,7 @@ const DARK = {
   refStroke: '#e7eef5',
   flowmapStroke: '#ff7f66',
   map: {
-    land: '#4f7c9d',
+    land: '#5b88aa',
     landStroke: '#7fa6c2',
     border: '#6a93b1',
   },
@@ -49,19 +49,20 @@ export function gradient(colorAt, steps = 12) {
 
 export function countColorScale(max) {
   const interpolator = dark
-    ? d3.interpolateRgbBasis(['#6fe0d0', '#9ae6b4', '#faf089', '#fbd38d', '#ff9d76'])
+    ? d3.interpolateRgbBasis(['#6fe0d0', '#9ae6b4', '#e3ee8c'])
     : d3.interpolateYlGnBu
   return d3.scaleSequentialSqrt(interpolator).domain([0, max || 1])
 }
 export const countGradient = () => gradient(t => countColorScale(1)(t))
 
-export const flowTimeColor = t => d3.interpolateCividis(t)
+export const flowTimeColor = t => d3.interpolateMagma(0.38 + 0.47 * t)
 export const flowGradient = () => gradient(flowTimeColor)
 
 export const candidateColor = weight => d3.interpolateBuGn(0.2 + 0.8 * Math.sqrt(weight))
 export const candidateGradient = () => gradient(candidateColor)
 
-export const crossingHeatColor = t => d3.interpolateMagma(0.3 + 0.5 * t)
+const heatScale = d3.piecewise(d3.interpolateRgb, ['#f2bcd8', ...d3.schemePuBu[9].slice(2)])
+export const crossingHeatColor = t => heatScale(t)
 export const crossingHeatGradient = () => gradient(crossingHeatColor)
 
 export const heatCountScale = max => d3.scaleSequentialSqrt(crossingHeatColor).domain([0, max || 1])

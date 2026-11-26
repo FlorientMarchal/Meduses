@@ -426,7 +426,7 @@
       {#if showFlowNeighbors && !compare && (flowChainSize > 0 || flowAll)}
         <div class="flow-hint">
           {#if candidateCount > 0}
-            {candidateCount} neighbors (orange): click one to add it to the selection.
+            {candidateCount} neighbors (green): click one to add it to the selection.
           {:else if mapLoading}
             Searching neighbors…
           {:else}
