@@ -1,12 +1,7 @@
-// Export de la carte affichée : SVG (vectoriel) et PNG (le même SVG rasterisé).
-// Le SVG est assemblé couche par couche, dans l'ordre de l'écran : mer, terres, calque SVG (flux, analyses),
-// points (rejoués dans un faux contexte canvas qui écrit des cercles), légende (relue dans le DOM).
 
-// Les caractères de contrôle sont interdits en XML : un seul rend tout le SVG illisible
 const esc = s => String(s ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const num = n => Math.round(n * 100) / 100
 
-// Faux CanvasRenderingContext2D : ne gère que ce que dessine `paintPoints` (cercles pleins ou en anneau)
 export class SvgContext {
   constructor() {
     this.out = []
@@ -41,7 +36,6 @@ export class SvgContext {
   stroke() { this.circles(false) }
 }
 
-// Dégradé CSS « linear-gradient(to right, c1 p1, c2 p2…) » -> arrêts SVG
 function gradientStops(css) {
   const m = /linear-gradient\((.*)\)/.exec(css)
   if (!m) return null
@@ -60,7 +54,6 @@ function gradientStops(css) {
   })
 }
 
-// La légende est relue telle qu'elle est affichée : fond, textes, dégradés et pastilles, à leur position exacte
 function legendToSvg(root, origin, defs, prefix) {
   const legends = root.querySelector('.legends')
   if (!legends) return ''
@@ -106,13 +99,8 @@ function legendToSvg(root, origin, defs, prefix) {
   return out.join('')
 }
 
-// Les flux comptent des dizaines de milliers de tracés : 1 décimale (un dixième de pixel) divise le poids du fichier par deux
 const shorten = svg => svg.replace(/ d="([^"]*)"/g, (_, d) => ` d="${d.replace(/(\d+\.\d)\d+/g, '$1').replace(/\.0(?!\d)/g, '')}"`)
 
-// parts : { svgEl, wrapperEl, width, height, sea, matrix, land, borders, mapStyle, points, transparent, clipLeft, prefix }
-// Rend { defs, map, legend } : la carte (mer, terres, flux, stations) et sa légende, séparées pour pouvoir les assembler
-// Les identifiants de la carte clonée (découpages) reçoivent le préfixe de leur carte : deux cartes exportées ensemble
-// ne doivent pas partager d'identifiants
 function prefixIds(xml, prefix) {
   if (!prefix) return xml
   return xml.replace(/ id="([^"]+)"/g, ` id="${prefix}$1"`).replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`)
@@ -129,12 +117,9 @@ export function buildParts(parts) {
   clone.setAttribute('y', 0)
   clone.setAttribute('width', num(W))
   clone.setAttribute('height', num(H))
-  // Les flux et croisements sont dans un second SVG (superposé) : on les recopie dans le même dessin, dans le même ordre
-  // Ordre de l'écran : flux (dessinés sur canvas à l'écran, régénérés en SVG), heatmap des croisements, puis croisements
   const FLOWS = '__flows__'
   if (parts.flowPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', FLOWS); clone.appendChild(mark) }
   if (parts.analysisSvgEl) for (const node of parts.analysisSvgEl.childNodes) clone.appendChild(node.cloneNode(true))
-  // Tronçons de croisement (dessinés sur canvas à l'écran), au-dessus de tout le reste
   if (parts.crossPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', '__cross__'); clone.appendChild(mark) }
   const defs = []
   const origin = parts.wrapperEl.getBoundingClientRect()
@@ -147,10 +132,8 @@ export function buildParts(parts) {
     + `</g>`)
     + shorten(prefixIds(new XMLSerializer().serializeToString(clone).replace(/ xmlns="[^"]*"/, '').replace(/<g id="__flows__"\s*\/>|<g id="__flows__"><\/g>/, () => parts.flowPaths || '').replace(/<g id="__cross__"\s*\/>|<g id="__cross__"><\/g>/, () => parts.crossPaths || ''), prefix))
     + `<g>${parts.points}</g>`
-  // Les terres couvrent tout le monde : chaque carte est découpée à son cadre, sinon elle déborde sur sa voisine
   defs.push(`<clipPath id="${prefix}box"><rect width="${num(W)}" height="${num(H)}"/></clipPath>`)
   map = `<g clip-path="url(#${prefix}box)">${map}</g>`
-  // Carte de droite du curseur : seule la partie à droite de la barre est visible
   if (parts.clipLeft !== null && parts.clipLeft !== undefined) {
     const x = num(W * parts.clipLeft / 100)
     defs.push(`<clipPath id="${prefix}clip"><rect x="${x}" y="0" width="${num(W - x)}" height="${num(H)}"/></clipPath>`)
@@ -161,12 +144,10 @@ export function buildParts(parts) {
 
 const open = (W, H) => `<svg xmlns="http://www.w3.org/2000/svg" width="${num(W)}" height="${num(H)}" viewBox="0 0 ${num(W)} ${num(H)}">`
 
-// Une seule carte
 export function standalone({ width, height, defs, map, legend }) {
   return open(width, height) + (defs ? `<defs>${defs}</defs>` : '') + map + legend + '</svg>'
 }
 
-// Vue comparée : `panes` = [{ x, y, defs, map, legend, blend }] (x, y : position dans la zone), `bar` = x de la barre ou null
 export function compose({ width, height, background, panes, bar }) {
   return open(width, height) + `<defs>${panes.map(p => p.defs).join('')}</defs>`
     + `<rect width="${num(width)}" height="${num(height)}" fill="${esc(background)}"/>`
@@ -178,14 +159,12 @@ export function compose({ width, height, background, panes, bar }) {
     + '</svg>'
 }
 
-// Ajoute au-dessus de l'image une ligne de titre (à gauche) et la date (à droite) ; rend { svg, height }
 export function withTitle(svg, width, height, title, date) {
   const bar = 30
   const dark = getComputedStyle(document.documentElement).getPropertyValue('--text').trim()
   const bg = getComputedStyle(document.body).backgroundColor
   const font = getComputedStyle(document.body).fontFamily
   const inner = svg.replace('<svg ', `<svg y="${bar}" `)
-  // Titre trop long pour la largeur : on le coupe (environ 7,5 px par caractère) pour ne pas recouvrir la date
   const room = Math.max(10, Math.floor((width - 130) / 7.5))
   if (title.length > room) title = title.slice(0, room - 1) + '…'
   return {
@@ -216,13 +195,11 @@ export function downloadSvg(svg, name) {
   save(new Blob([svg], { type: 'image/svg+xml' }), `${name}.svg`)
 }
 
-// Les navigateurs limitent la taille d'un canvas (environ 16 384 px par côté, ~100 millions de pixels en tout)
 const MAX_SIDE = 16000
 const MAX_PIXELS = 100e6
 
 export function downloadPng(svg, W, H, name, factor = 2) {
   return new Promise((resolve, reject) => {
-    // On réduit le facteur plutôt que d'échouer sur une très grande carte
     factor = Math.min(factor, MAX_SIDE / W, MAX_SIDE / H, Math.sqrt(MAX_PIXELS / (W * H)))
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
     const img = new Image()

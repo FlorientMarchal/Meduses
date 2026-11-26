@@ -5,7 +5,6 @@
     dialog.showModal()
   }
 
-  // Clic sur le fond (hors de la fenêtre) : fermer
   function backdropClick(e) {
     if (e.target === dialog) dialog.close()
   }

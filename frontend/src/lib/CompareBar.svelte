@@ -1,16 +1,12 @@
 <script>
-  // Barre verticale de la comparaison « curseur » : on la glisse (souris ou doigt) ou on la déplace avec ← →.
-  // `divider` est la position de la barre, de 0 (bord gauche) à 1 (bord droit) de la zone de carte.
   let { divider = $bindable(0.5) } = $props()
 
   let el = $state()
   let dragging = false
 
-  // Le relâchement est écouté sur la fenêtre : certains navigateurs (Safari) peuvent perdre la capture du pointeur, et la barre
-  // resterait alors collée à la souris avec le curseur « flèches »
   function down(event) {
     dragging = true
-    try { el.setPointerCapture(event.pointerId) } catch { /* capture indisponible : les écouteurs de la fenêtre suffisent */ }
+    try { el.setPointerCapture(event.pointerId) } catch { }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
@@ -26,7 +22,7 @@
 
   function up(event) {
     dragging = false
-    if (event?.pointerId !== undefined) { try { el.releasePointerCapture(event.pointerId) } catch { /* déjà relâché */ } }
+    if (event?.pointerId !== undefined) { try { el.releasePointerCapture(event.pointerId) } catch { } }
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
     window.removeEventListener('pointercancel', up)

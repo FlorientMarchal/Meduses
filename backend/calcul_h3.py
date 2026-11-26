@@ -137,7 +137,6 @@ query_obs = """
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE presence_absence = VALUES(presence_absence)
 """
-# 0 = absence, 1 = présence. Ne pas écrire `x or 1` : 0 est « faux » et une absence deviendrait une présence.
 def presence(val):
     p = clean_value(val, is_int=True)
     return 1 if p is None else p

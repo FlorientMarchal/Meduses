@@ -17,10 +17,9 @@
   --match-bg: #fff4e8;
   --match-text: #a34a00;
   --nodata: #eeeeee;
-  --flow-accent: #4338ca; /* même indigo que l'anneau des stations à flowmap */
+  --flow-accent: #4338ca;
 }
 
-/* Thème sombre : fond bleu ardoise, comme les figures (terres bleu acier, flux corail et bleu pâle) */
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #1b2631;

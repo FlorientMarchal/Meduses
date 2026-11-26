@@ -1,6 +1,4 @@
 <script>
-  // Fiche unique de la superposition : la période et l'espèce de chaque côté, puis des réglages communs aux deux.
-  // Rien ne change à l'écran tant qu'on n'a pas cliqué sur « Show ».
   let {
     advanced = false, versions = ['v3'], draftA = $bindable(), draftB = $bindable(), speciesList = [], periodA = '', periodB = '', colorA, colorB,
     editSide = 'A', onedit, onswap, dirty = false, busy = false, notices = ['', ''], onshow,
@@ -55,9 +53,6 @@
         <input type="range" min="1" max="5" bind:value={draftA.window} />
       </label>
     {/if}
-    <!-- en pause : densité des arrivées
-    <label class="check"><input type="checkbox" bind:checked={draftA.arrivals} /> Arrival density</label>
-    -->
     <label class="check"><input type="checkbox" bind:checked={draftA.heat} /> Crossings heatmap</label>
     {/if}
 
