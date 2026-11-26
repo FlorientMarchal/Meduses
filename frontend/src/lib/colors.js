@@ -1,10 +1,5 @@
-// Toutes les couleurs de l'application passent par ce module :
-// carte, hexagones, heatmap, légendes et sélections utilisent les mêmes échelles.
 import * as d3 from 'd3'
 
-// Thème : toutes les couleurs ci-dessous existent en clair et en sombre (palette sombre dans le ton des
-// figures de l'article : fond bleu ardoise, terres bleu acier, flux corail et bleu pâle).
-// `setDark(true)` bascule les valeurs ; les composants redessinent ensuite ce qui est déjà affiché.
 let dark = false
 
 const LIGHT = {
@@ -132,18 +127,27 @@ export const categoryGradient = by =>
 
 export const gapGradient = windowDays => gradient(t => gapColor(windowDays * t, windowDays))
 
+// Heatmap temporelle (mois / années) : même échelle que la heatmap des croisements
+export const heatCountScale = max => d3.scaleSequentialSqrt(crossingHeatColor).domain([0, max || 1])
+export const heatCountGradient = () => gradient(crossingHeatColor)
+
 export const countGradient = () => gradient(t => countColorScale(1)(t))
 
-// Flowmap : t = 0 au départ (sombre) -> t = 1 à la fin (clair)
-// (vert -> violet, comme dans l'exemple de flowmap fourni)
-// En sombre : du corail (départ) au bleu pâle (fin), comme dans les figures
-export const flowTimeColor = t => dark
-  ? d3.interpolateLab('#ff7f66', '#cdeaf6')(t)
-  : d3.interpolateViridis(0.75 * (1 - t))
+// Échelle de temps des flowmaps, relevée sur le logo : orange (départ) -> bleu glace (arrivée), même échelle en clair et en sombre
+// (ancienne : sombre d3.interpolateLab('#ff7f66', '#cdeaf6')(t) ; clair d3.interpolateViridis(0.75 * (1 - t)))
+// Même échelle en clair et en sombre : orange du logo (#ff8068) -> bleu franc, assez soutenu pour se voir sur les deux fonds
+// essai : magma tronqué (pêche -> rose -> violet), même échelle en clair et en sombre, cohérente avec les heatmaps
+// (essai précédent : d3.interpolateLab('#ff8068', '#2f9cf0')(t))
+// (essai précédent : d3.interpolateMagma(0.8 - 0.5 * t), trop proche des heatmaps)
+// (essai précédent : citron vert -> vert -> violet : ['#d4f23c', '#2fc47a', '#7a45d6'])
+// (essai précédent : jaune -> vert foncé : ['#ffe94d', '#6cc24a', '#1b7a3d'])
+// (essai précédent : vert foncé -> jaune : ['#1b7a3d', '#6cc24a', '#ffe94d'], jaune trop pâle en mode clair)
+// vert foncé -> vert clair -> ambre, même échelle en clair et en sombre
+// (essai écarté : vert -> magenta ['#1fa054', '#9bd13f', '#e0399a'])
+const flowScale = d3.piecewise(d3.interpolateLab, ['#1b7a3d', '#8cc63f', '#f59e0b'])
+export const flowTimeColor = t => flowScale(t)
 export const flowGradient = () => gradient(flowTimeColor)
 
-// Stations qui pourraient correspondre à un flowmap : plus le flux est fort, plus la teinte est soutenue
-// (racine : un flux de quelques trajectoires reste bien visible)
 export const candidateColor = weight => dark
   ? d3.interpolateYlOrRd(0.2 + 0.55 * Math.sqrt(weight))
   : d3.interpolateYlOrRd(0.35 + 0.65 * Math.sqrt(weight))
@@ -166,9 +170,6 @@ export const sideColor = side => dark
   ? (side === 'A' ? '#6aa9ff' : '#4ade80')
   : (side === 'A' ? '#2563eb' : '#16a34a')
 
-// Temps le long d'un flux en superposition : de la couleur du choix (départ) vers le blanc (fin),
-// bleu → blanc pour le premier choix, vert → blanc pour le second. En clair, la fin est un blanc teinté
-// (un blanc pur disparaîtrait sur la carte pâle).
 export const sideTimeColor = (side, t) => {
   const from = side === 'A' ? (dark ? '#4f8df7' : '#1d4ed8') : (dark ? '#2fbf62' : '#15803d')
   const to = dark ? '#ffffff' : (side === 'A' ? '#dbe7fb' : '#d9f2e1')
@@ -183,8 +184,7 @@ export const sideGradient = side => gradient(t => sideTimeColor(side, t))
 
 // Flux qui ne se croisent pas (quand on colore les croisements) : gris clair
 
-// Heatmap des croisements : du rose pâle au violet très foncé
-export const crossingHeatColor = t => dark
-  ? d3.interpolateRgbBasis(['#4a3b6b', '#8e4585', '#e0457b', '#ff9e5e', '#ffe08a'])(t)
-  : d3.interpolateRdPu(0.2 + 0.8 * t)
+// Échelle de la heatmap des croisements et de la heatmap temporelle : magma (violet -> rose -> pêche),
+// sans les extrémités trop sombres ou trop claires, lisible en mode clair comme en mode sombre
+export const crossingHeatColor = t => d3.interpolateMagma(0.3 + 0.5 * t)
 export const crossingHeatGradient = () => gradient(crossingHeatColor)

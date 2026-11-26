@@ -1,15 +1,13 @@
 <script>
   import * as d3 from 'd3'
   import { API_URL } from './config.js'
-  import { NO_DATA, selectionColor, countColorScale, countGradient, setDark } from './colors.js'
+  import { NO_DATA, selectionColor, heatCountScale, heatCountGradient, setDark } from './colors.js'
 
   const API = API_URL
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
   const CELL_W = 12
-  // Colonne des noms de mois (en pixels écran) : elle fait partie de la largeur de la heatmap, donc elle ne dépasse plus
-  // à gauche de la carte. Le dessin garde ses unités : LEFT = LABEL_PX converti en unités du dessin
   const LABEL_PX = 46
 
   let { selections, multiple, onselect, view = null, species = '', yearFirst, yearLast, dark = false, marks = [] } = $props()
@@ -23,11 +21,9 @@
 
   let monthMax = $state(0)
   let yearMax = $state(0)
-  // Les échelles dépendent du thème (clair / sombre) : elles sont recalculées quand il change
-  // `theme` bascule les couleurs du module AVANT que le dessin ne les lise
   let theme = $derived.by(() => { setDark(dark); return dark })
-  let monthColor = $derived.by(() => { theme; return countColorScale(monthMax) })
-  let yearColor = $derived.by(() => { theme; return countColorScale(yearMax) })
+  let monthColor = $derived.by(() => { theme; return heatCountScale(monthMax) })
+  let yearColor = $derived.by(() => { theme; return heatCountScale(yearMax) })
 
   let request = 0
 
@@ -100,8 +96,6 @@
     return [dragRect]
   })
 
-  // Comparaison : les périodes des deux côtés sont marquées par des cadres colorés (`marks`) et remplacent le cadre
-  // noir habituel ; les cases hors de ces périodes restent estompées
   let lit = $derived(marks.length > 0 ? [] : frames)
 
   function isSelected(year, m) {
@@ -110,15 +104,10 @@
 
   let svgEl = $state()
 
-  // Le dessin est mis à l'échelle de la largeur disponible : pour que les textes (mois, années) aient la même taille
-  // que les textes du panneau de gauche (16 px), on convertit cette taille en unités du dessin
   const TEXT_PX = 16
   let unitPx = $state(3.5)
   let LEFT = $derived(LABEL_PX / unitPx)
 
-  // Hauteur d'une ligne de mois : au moins MIN_ROW_PX pixels, même quand la heatmap est étroite
-  // (sinon elle s'écrase, car son dessin garde les mêmes proportions que sa largeur)
-  // Sur grand écran (projecteur…), on passe à 20 px : assez pour afficher les 12 mois sans qu'ils se touchent
   const MIN_ROW_PX = 14
   const BIG_ROW_PX = 20
   let rowPx = $derived.by(() => {
@@ -130,11 +119,7 @@
   let monthsH = $derived(12 * cellH)
   let yearRow = $derived(monthsH + 3)
 
-  // Étiquettes : on n'affiche que celles qui tiennent (un mois / une année sur N selon la largeur disponible)
-  // jamais moins d'un mois sur deux
   let monthStep = $derived(Math.min(2, Math.max(1, Math.ceil(TEXT_PX * 1.2 / (cellH * unitPx)))))
-  // Années : une étiquette (« 2024 » ≈ 3 × TEXT_PX de large) doit tenir dans ses N colonnes. On compte à partir de la dernière
-  // année, qui est donc toujours affichée, et les autres sont régulièrement espacées
   let yearStep = $derived(Math.max(1, Math.ceil(TEXT_PX * 3 / (CELL_W * unitPx))))
   let showYear = $derived.by(() => {
     const step = yearStep
@@ -322,7 +307,7 @@
   <div class="legend">
     <span class="swatch"><i class="empty"></i>No data</span>
     <span>0</span>
-    <div class="bar" style="background: {(theme, countGradient())}"></div>
+    <div class="bar" style="background: {(theme, heatCountGradient())}"></div>
     <span>{monthMax} obs. / month · {yearMax} obs. / year</span>
   </div>
 </div>

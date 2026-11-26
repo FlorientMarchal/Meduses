@@ -1,6 +1,3 @@
-// Export de la carte affichée : SVG (vectoriel) et PNG (le même SVG rasterisé).
-// Le SVG est assemblé couche par couche, dans l'ordre de l'écran : mer, terres, calque SVG (flux, analyses),
-// points (rejoués dans un faux contexte canvas qui écrit des cercles), légende (relue dans le DOM).
 
 // Les caractères de contrôle sont interdits en XML : un seul rend tout le SVG illisible
 const esc = s => String(s ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -109,10 +106,6 @@ function legendToSvg(root, origin, defs, prefix) {
 // Les flux comptent des dizaines de milliers de tracés : 1 décimale (un dixième de pixel) divise le poids du fichier par deux
 const shorten = svg => svg.replace(/ d="([^"]*)"/g, (_, d) => ` d="${d.replace(/(\d+\.\d)\d+/g, '$1').replace(/\.0(?!\d)/g, '')}"`)
 
-// parts : { svgEl, wrapperEl, width, height, sea, matrix, land, borders, mapStyle, points, transparent, clipLeft, prefix }
-// Rend { defs, map, legend } : la carte (mer, terres, flux, stations) et sa légende, séparées pour pouvoir les assembler
-// Les identifiants de la carte clonée (découpages) reçoivent le préfixe de leur carte : deux cartes exportées ensemble
-// ne doivent pas partager d'identifiants
 function prefixIds(xml, prefix) {
   if (!prefix) return xml
   return xml.replace(/ id="([^"]+)"/g, ` id="${prefix}$1"`).replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`)
@@ -129,8 +122,6 @@ export function buildParts(parts) {
   clone.setAttribute('y', 0)
   clone.setAttribute('width', num(W))
   clone.setAttribute('height', num(H))
-  // Les flux et croisements sont dans un second SVG (superposé) : on les recopie dans le même dessin, dans le même ordre
-  // Ordre de l'écran : flux (dessinés sur canvas à l'écran, régénérés en SVG), heatmap des croisements, puis croisements
   const FLOWS = '__flows__'
   if (parts.flowPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', FLOWS); clone.appendChild(mark) }
   if (parts.analysisSvgEl) for (const node of parts.analysisSvgEl.childNodes) clone.appendChild(node.cloneNode(true))

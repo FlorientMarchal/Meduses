@@ -14,9 +14,6 @@
 
   const API = API_URL
 
-  // Interface centrée sur les flowmaps : les options qui n'en relèvent pas directement (hexagones, couleur des points,
-  // infobulles, sélections multiples, voisins de stations, choix de version des graphes, mode « stations seules »)
-  // sont masquées. Le code est conservé : passer cette constante à true les réaffiche.
   const ALL_OPTIONS = false
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December']
@@ -25,8 +22,6 @@
   let colorPoints = $state(false)
   let multiple = $state(false)
   let showTips = $state(false)
-  // Export de la carte affichée (une seule vue : pas en comparaison pour l'instant)
-  // Les stations qui ont un flowmap sont entourées d'un anneau de cette couleur (voir colors.js)
   let ringName = $derived(dark ? 'lavender' : 'indigo')
   let exporting = $state(false)
   let exportTitle = $state(true)
@@ -34,44 +29,85 @@
   let exportError = $state('')
   // Un export pendant un calcul sortirait une carte incomplète
   let exportBusy = $derived(exporting || (paneMode ? (paneBusy.A || paneBusy.B || paneFetch.A || paneFetch.B) : (flowBusy || mapLoading)))
+  // Texte écrit en haut de l'image exportée
+  function exportTitleText() {
+    if (paneMode) {
+      return ['A', 'B'].map(side => `${side}: ${applied[side]?.label ?? 'none'}`).join('   |   ')
+    }
+    let flowmaps = ''
+    if (flowAll) {
+      flowmaps = `${flowAllCount} flowmaps`
+    } else if (flowChainSize > 0) {
+      flowmaps = flowChainSize > 1 ? `${flowChainSize} flowmaps` : '1 flowmap'
+    }
+    return [shownPeriod(), speciesSearch || 'All species', flowmaps].filter(Boolean).join(' · ')
+  }
+
+  // Première couleur de fond visible (la scène peut être transparente)
+  function pageBackground() {
+    for (const element of [document.querySelector('.stage'), document.body]) {
+      const color = getComputedStyle(element).backgroundColor
+      if (!/rgba\(.*, 0\)|transparent/.test(color)) return color
+    }
+    return '#fff'
+  }
+
+  // Comparaison : chaque côté exporte sa carte, puis on les assemble comme à l'écran
+  function exportPanes() {
+    const stage = document.querySelector('.stage').getBoundingClientRect()
+    const panes = paneRefs.map((pane, k) => {
+      const r = pane.exportMap(`p${k}-`)
+      return {
+        ...r,
+        x: r.rect.left - stage.left,
+        y: r.rect.top - stage.top,
+        blend: compareMode === 'overlay' && k === 1 && !dark ? 'multiply' : '',
+      }
+    })
+    const svg = compose({
+      width: stage.width,
+      height: stage.height,
+      panes,
+      background: pageBackground(),
+      bar: compareMode === 'slider' ? divider * stage.width : null,
+    })
+    return { svg, width: stage.width, height: stage.height }
+  }
+
   async function exportAs(format) {
     if (!carte || exportBusy) return
     exporting = true
     exportError = ''
     try {
       let svg, width, height
-      if (!paneMode) {
-        const r = carte.exportMap()
-        svg = standalone(r); width = r.width; height = r.height
+      if (paneMode) {
+        ({ svg, width, height } = exportPanes())
       } else {
-        // Vue comparée : chaque côté exporte sa carte, assemblées comme à l'écran
-        const stage = document.querySelector('.stage').getBoundingClientRect()
-        width = stage.width; height = stage.height
-        const panes = paneRefs.map((c, k) => {
-          const r = c.exportMap(`p${k}-`)
-          return { ...r, x: r.rect.left - stage.left, y: r.rect.top - stage.top, blend: compareMode === 'overlay' && k === 1 && !dark ? 'multiply' : '' }
-        })
-        svg = compose({
-          width, height, panes,
-          background: [document.querySelector('.stage'), document.body].map(e => getComputedStyle(e).backgroundColor).find(c => !/rgba\(.*, 0\)|transparent/.test(c)) ?? '#fff',
-          bar: compareMode === 'slider' ? divider * width : null,
-        })
+        const r = carte.exportMap()
+        svg = standalone(r)
+        width = r.width
+        height = r.height
       }
+
       const today = new Date().toISOString().slice(0, 10)
       const name = `meduses-${today}`
       if (exportTitle) {
-        const text = paneMode
-          ? ['A', 'B'].map(side => `${side}: ${applied[side]?.label ?? 'none'}`).join('   |   ')
-          : [shownPeriod(), speciesSearch || 'All species', flowAll ? `${flowAllCount} flowmaps` : flowChainSize > 0 ? `${flowChainSize} flowmap${flowChainSize > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')
-        const framed = withTitle(svg, width, height, text, today)
-        svg = framed.svg; height = framed.height
+        const framed = withTitle(svg, width, height, exportTitleText(), today)
+        svg = framed.svg
+        height = framed.height
       }
-      if (format === 'svg') downloadSvg(svg, name)
-      else await downloadPng(svg, width, height, name, 2)
+
+      if (format === 'svg') {
+        downloadSvg(svg, name)
+      } else {
+        await downloadPng(svg, width, height, name, 2)
+      }
     } catch (e) {
       console.error(e)
       exportError = e?.message || 'The export failed'
-    } finally { exporting = false }
+    } finally {
+      exporting = false
+    }
   }
 
   let showFlowmaps = $state(true)
@@ -132,7 +168,7 @@
   let flowList = $state([])
   let flowTotal = $state(0)
   let flowAll = $state(false)
-  const MAX_ALL = Infinity
+  const MAX_ALL = 300
   let flowBusy = $state(false)
   let flowAllCount = $state(0)
   let flowProgress = $state(0)
@@ -143,6 +179,17 @@
   let editing = $state(false)
   let choiceModified = $state(false)
   let choiceList = $state([])
+  // cartes de choix dépliées (numéro du choix -> vrai) ; on les referme quand la liste change
+  let openChoices = $state({})
+  let lastChoiceCount = -1
+  $effect(() => {
+    const n = choiceList.length
+    if (n !== lastChoiceCount) { if (lastChoiceCount !== -1) openChoices = {}; lastChoiceCount = n }
+  })
+  const choiceEntries = i => {
+    choiceList // se met à jour quand les choix changent
+    return (carte?.getChoiceEntries(i) ?? []).slice().sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')))
+  }
   let activeChoice = $state(-1)
   let flowChainSize = $derived(flowList.length)
   let candidateCount = $state(0)
@@ -161,11 +208,10 @@
 
   let speciesList = $state([])
   let speciesSearch = $state('')
-  // Parcours guidé : 1. une espèce, 2. une période dans la heatmap ; le reste est bloqué jusque-là
-  // (une fois un affichage ou un choix en cours, on ne bloque plus : il faut pouvoir en sortir)
   let periodChosen = $derived(selections.length > 0 || flowChainSize > 0 || flowAll || choiceList.length > 0 || compare)
   let unlocked = $derived(species !== '' && periodChosen)
   let species = $derived(speciesList.find(s => s.name === speciesSearch)?.id ?? '')
+  $effect(() => { if (species && carte) carte.applySpecies(species) })
   let showSpeciesDropdown = $state(false)
   let filteredSpecies = $derived(
     speciesSearch === ''
@@ -195,8 +241,6 @@
   let overlayColors = $state('scale')
   let lassoMode = $state(false)
   let highlightMode = $state(false)
-  // Slider et côte à côte : une carte par côté, avec sa fiche de réglages (« brouillon ») ; le bouton Show copie le
-  // brouillon dans les options « appliquées » de la carte du côté. Superposition : réglages communs, carte unique.
   const newSide = () => ({ mode: 'flows', version: 'v3', source: 'period', sel: [], species: '', neighbors: false, radius: 20, window: 2, arrivals: false, crossings: false, crossMin: 2, heat: false, mono: false })
   let draft = $state({ A: newSide(), B: newSide() })
   let applied = $state({ A: null, B: null })
@@ -208,9 +252,6 @@
     B: applied.B?.key !== draftKey(draft.B),
   })
   let paneBusy = $state({ A: false, B: false })
-  // Cadres colorés de la heatmap : la période (réglée par la heatmap) de chaque côté qui s'appuie sur une période
-  // Légende unique de la superposition : une ligne par côté (sa couleur, sa période, son espèce, sa version, son nombre de flowmaps),
-  // plus son échelle de temps quand on est en dégradé
   let overlayLegend = $derived(!(paneMode && compareMode === 'overlay') ? null : ['A', 'B'].map(side => {
     const a = applied[side]
     const duo = overlayColors === 'duo'
@@ -240,8 +281,6 @@
   let rightChoice = $state(-1)
   let view = $state(null)
 
-  // Quand le panneau de gauche descend jusque dans la rangée de la heatmap, on la rétrécit par la gauche
-  // (ses noms de mois ne passent plus sous le panneau)
   let leftEl
   let mapEl
   let heatmapEl
@@ -266,8 +305,6 @@
     const svg = heatmapEl.querySelector('svg:not(.chev)')
     if (!last || !svg) return
     const content = last.getBoundingClientRect().bottom - leftEl.getBoundingClientRect().top
-    // Hauteur qu'aurait la carte avec la heatmap pleine largeur (indépendante de l'état en cours,
-    // sinon rétrécir la heatmap changerait la mesure et ça oscillerait)
     const svgHeight = svg.getBoundingClientRect().height
     const fullHeight = svgHeight * mapEl.clientWidth / heatmapEl.clientWidth
     const wrap = svg.parentElement
@@ -281,9 +318,6 @@
 
   onMount(() => {
     measureLeft()
-    // Mesure à l'image suivante : measureLeft modifie la hauteur de la heatmap, que ce même observateur surveille
-    // (au plus une mesure toutes les 300 ms : la mesure force une mise en page complète, très coûteuse avec des dizaines
-    // de milliers de tracés, et le compteur « Computing… » du panneau la déclencherait à chaque image)
     let frame = 0
     const later = () => { clearTimeout(frame); frame = setTimeout(() => requestAnimationFrame(measureLeft), 300) }
     const resizer = new ResizeObserver(later)
@@ -315,7 +349,7 @@
   let monthMin = $derived(selections.length ? Math.min(...selections.map(r => r.m1)) : 1)
   let monthMax = $derived(selections.length ? Math.max(...selections.map(r => r.m2)) : 12)
 
-  let ranges = $derived(selections.map(r => `${r.y1}-${r.y2}:${r.m1}-${r.m2}`).join(','))
+  let ranges = $derived(rangesOf(selections))
 
   let colorMode = $derived(
     yearMin !== yearMax ? 'year' : (monthMin !== monthMax ? 'month' : null)
@@ -337,8 +371,6 @@
     return values
   })
 
-  // Reset global : période, espèce et flowmaps (grisé quand il n'y a rien à remettre à zéro)
-  // Grisé quand tout est déjà à sa valeur de départ (le thème clair / sombre est une préférence : il reste)
   let mapZoomed = $state(false)
   let canReset = $derived(
     compare || selections.length > 0 || speciesSearch !== '' || flowChainSize > 0 || flowAll || mapZoomed || choiceList.length > 0 ||
@@ -394,8 +426,6 @@
   const choiceText = i => choiceList[i] ? `${choiceList[i].name} · ${choiceList[i].period} · ${choiceList[i].count}` : ''
   let sideLabels = $derived([choiceText(leftChoice), choiceText(rightChoice)])
 
-  // Applique la fiche d'un côté : la carte de ce côté (et elle seule) recharge sa sélection avec ces réglages
-  // La source d'un côté : tous les flowmaps de sa période et de son espèce (≤ MAX_ALL), ou un choix enregistré
   const showToken = { A: 0, B: 0 }
   async function showSide(side) {
     const token = ++showToken[side] // un résultat qui arrive après une action plus récente est ignoré
@@ -434,8 +464,6 @@
     applied[side] = { source: { entries }, mode: 'flows', label, ranges: rangesOf(d.sel), speciesId: d.species, key: draftKey(d), o: { ...d } }
   }
 
-  // Message de chaque fiche tenu à jour dès qu'on change la période, l'espèce ou la version (sans attendre « Show ») :
-  // nombre de flowmaps trop grand, ou aucun. Un petit délai évite une requête à chaque case survolée de la heatmap.
   const liveToken = { A: 0, B: 0 }
   const liveTimer = {}
   function liveCheck(side, d) {
@@ -474,8 +502,6 @@
   const periodText = list => list.length > 0 ? list.map(selectionLabel).join(' + ') : `${yearFirst} – ${yearLast}`
   const speciesLabel = id => speciesList.find(s => s.id === id)?.name ?? 'All species'
 
-  // En entrant en comparaison (slider / côte à côte) : chaque fiche part des deux choix et des réglages actuels,
-  // et on affiche tout de suite ; en sortant, les cartes sont vidées (les choix, eux, ne sont jamais touchés)
   let paneInit = false
   $effect(() => {
     if (!paneMode) {
@@ -510,9 +536,6 @@
     })
   })
 
-  // Échange des deux côtés : fiches et cartes (superposition : les deux choix)
-  // Une seule flowmap affichée : on l'enregistre comme choix, puis on la compare dans deux versions de graphes
-  // (A : première version, B : dernière) avec le curseur
   async function compareVersions() {
     if (flowChainSize !== 1 || graphVersions.length < 2) return
     carte.saveChoice(false)
@@ -522,8 +545,6 @@
     compareMode = 'side'
     await tick()
     await tick()
-    // À la première ouverture de la comparaison, les deux côtés se chargent d'abord avec la période : on attend
-    // la fin de ce chargement, sinon il écraserait le nôtre
     for (let i = 0; i < 200 && (paneFetch.A || paneFetch.B); i++) await new Promise(r => setTimeout(r, 50))
     for (const [side, version] of [['A', graphVersions[0]], ['B', graphVersions[graphVersions.length - 1]]]) {
       draft[side].source = source
@@ -813,21 +834,28 @@
         <section class="fsec">
           <h3>Selection</h3>
           {#if flowAll}
+            <!-- phrase "Computing flowmaps… / N flowmaps displayed…" retirée : les flowmaps sont regroupés en un seul
             <div class="flow-step"><span>
               {flowBusy ? `Computing flowmaps… ${flowProgress} / ${flowAllCount}` : `${flowAllCount} flowmaps displayed (${shownPeriod()}).`}
-              {flowAllKind === 'lasso' ? ' Click a selected station to remove it.' : ` Click a station with a ${ringName} ring to keep only one.`}
+              {flowAllKind === 'lasso' ? ' Click a selected station to remove it.' : ` Click a station to keep only one.`}
             </span></div>
+            -->
           {:else if flowChainSize === 0}
-            <div class="flow-step"><span>{showFlowNeighbors ? `Click a station with a ${ringName} ring on the map to show its flowmap` : 'Set Observations to Show to display the stations, then click one to show its flowmap'}, or select several with the lasso below.</span></div>
-            <button type="button" class="all" disabled={flowTotal === 0 || flowTotal > MAX_ALL}
-              title={flowTotal > MAX_ALL ? `Select a shorter period in the heatmap (max ${MAX_ALL})` : ''}
-              onclick={() => carte.showAll()}>
-              Show all {flowTotal} flowmaps{selections.length ? ' of the selection' : ''}
-            </button>
+            <div class="flow-step"><span>{showFlowNeighbors ? `Click a station on the map` : 'Set Observations to Show, then click a station'}, or use the lasso to pick several.</span></div>
+            <div class="tools-row">
+              <button type="button" class="all" disabled={flowTotal === 0 || flowTotal > MAX_ALL}
+                title={flowTotal > MAX_ALL ? `Select a shorter period in the heatmap (max ${MAX_ALL})` : ''}
+                onclick={() => carte.showAll()}>
+                Show all {flowTotal}
+              </button>
+              <button type="button" class:on={lassoMode} onclick={() => { lassoMode = !lassoMode; if (lassoMode) crossPick = false }}
+                title="Click, then draw a loop on the map around the stations to select (Shift + drag also works)">{lassoMode ? '✎ Drawing… (Esc)' : '✎ Lasso'}</button>
+            </div>
             {#if flowTotal > MAX_ALL}
               <div class="flow-hint">Too many: click a month in the heatmap to narrow down (max {MAX_ALL}).</div>
             {/if}
-          {:else}
+          {:else if !(activeChoice >= 0 && !choiceModified)}
+            <!-- liste des obs de la sélection en cours : seulement tant qu'elle n'est pas enregistrée (sinon elle est dans la carte du choix) -->
             <ul class="flow-items">
               {#each flowList as f, i}
                 <li>
@@ -839,6 +867,7 @@
             </ul>
           {/if}
 
+          <!-- anciennes puces de choix, remplacées par les cartes ci-dessous
           {#if choiceList.length > 0 || flowChainSize > 0 || flowAll}
             <div class="choices">
               {#each choiceList as c, i}
@@ -849,13 +878,16 @@
               {/each}
             </div>
           {/if}
+          -->
+          <!-- Actions : peu de boutons, le principal en premier
+          (anciens boutons, en pause : Save as a choice / Edit selection / + New selection / Exit all flowmaps / Reset choice / Lasso)
           {#if flowChainSize > 0 || flowAll}
             <div class="choice-actions">
-              <button type="button" onclick={() => carte.saveChoice(false)}>Save as Choice {choiceList.length + 1}</button>
+              <button type="button" onclick={() => carte.saveChoice(false)}>Save as a choice</button>
               <button type="button" class:on={editing} onclick={() => carte.toggleEdit()}
                 title="Show the available points to add or remove flowmaps">{editing ? 'Done editing' : 'Edit selection'}</button>
               {#if activeChoice >= 0 && choiceModified}
-                <button type="button" onclick={() => carte.saveChoice(true)}>Update Choice {activeChoice + 1}</button>
+                <button type="button" onclick={() => carte.saveChoice(true)}>Update this choice</button>
                 <button type="button" onclick={() => carte.revertChoice()} title="Undo the changes and go back to the saved choice">Reset choice</button>
               {/if}
               <button type="button" onclick={() => carte.exitFlowmap()} title="Leave this display (your saved choices stay) to pick a new selection">+ New selection</button>
@@ -865,7 +897,7 @@
               {/if}
             </div>
             {#if editing}
-              <div class="flow-hint">Editing: the available points are shown. Click a station with a {ringName} ring to add its flowmap (or remove it if it is already selected), <b class="keys">Shift + drag</b> adds several.</div>
+              <div class="flow-hint">Editing: the available points are shown. Click a station to add its flowmap (or remove it if it is already selected), <b class="keys">Shift + drag</b> adds several.</div>
             {/if}
             <button type="button" class="exit" onclick={() => carte.exitFlowmap()}>
               {flowAll || flowChainSize > 1 ? 'Exit all flowmaps' : 'Exit flowmap'} <kbd>Esc</kbd>
@@ -877,6 +909,67 @@
               {lassoMode ? '✎ Draw on the map… (click or Esc to cancel)' : '✎ Lasso'}
             </button>
             {/if}
+          -->
+          {#if flowChainSize > 0 || flowAll}
+            <div class="sel-actions">
+              {#if activeChoice >= 0 && choiceModified}
+                <button type="button" class="primary" onclick={() => carte.saveChoice(true)}>Update this choice</button>
+                <button type="button" onclick={() => carte.saveChoice(false)}>Save as a new choice</button>
+              {:else if activeChoice < 0}
+                <button type="button" class="primary" onclick={() => carte.saveChoice(false)}>Save as a choice</button>
+              {/if}
+              <!-- phrase "✓ Saved in your choices" retirée (inutile) -->
+              <div class="tools-row">
+                <button type="button" class:on={editing} onclick={() => carte.toggleEdit()}
+                  title="Show the available points to add or remove flowmaps">{editing ? 'Done editing' : 'Edit selection'}</button>
+                <button type="button" class:on={lassoMode} onclick={() => { lassoMode = !lassoMode; if (lassoMode) crossPick = false }}
+                  title="Click, then draw a loop on the map around the stations to add (Shift + drag also works)">{lassoMode ? '✎ Drawing… (Esc)' : '✎ Lasso'}</button>
+              </div>
+              {#if graphVersions.length > 1 && flowChainSize === 1 && !flowAll}
+                <button type="button" onclick={compareVersions}
+                  title="Save this flowmap as a choice and show it in {graphVersions[0]} (left) and {graphVersions[graphVersions.length - 1]} (right) with the slider">Compare versions</button>
+              {/if}
+              <button type="button" class="link" onclick={() => carte.exitFlowmap()} title="Leave this display (your saved choices stay) and start a new selection">Start a new selection <kbd>Esc</kbd></button>
+            </div>
+            {#if editing}
+              <div class="flow-hint">Editing: click a station to add its flowmap (or remove it if it is already selected), <b class="keys">Shift + drag</b> adds several.</div>
+            {/if}
+          {/if}
+          <!-- Choix enregistrés : une carte par choix, avec la liste de toutes ses observations -->
+          <div class="choices-head">
+            <h4>My choices</h4>
+            {#if choiceList.length > 0}<span class="choices-count">{choiceList.length}</span>{/if}
+          </div>
+          {#if choiceList.length === 0}
+            <div class="choices-empty">No saved choice yet. Pick stations on the map, then press “Save as a choice”.</div>
+          {:else}
+            <ul class="choice-cards">
+              {#each choiceList as c, i}
+                <li class="choice-card" class:active={activeChoice === i}>
+                  <div class="choice-top">
+                    <button type="button" class="choice-main" title="Show this choice on the map" onclick={() => carte.showChoice(i)}>
+                      <span class="choice-name">{c.name}</span>
+                      <span class="choice-meta">{c.period} · {c.count} obs</span>
+                    </button>
+                    <button type="button" class="choice-del" title="Delete this choice" aria-label="Delete {c.name}" onclick={() => carte.removeChoice(i)}>×</button>
+                  </div>
+                  <button type="button" class="choice-toggle" aria-expanded={!!openChoices[i]} onclick={() => openChoices[i] = !openChoices[i]}>
+                    {openChoices[i] ? '▾ Hide these observations' : '▸ See these observations'}
+                  </button>
+                  {#if openChoices[i]}
+                    <ul class="choice-obs">
+                      {#each choiceEntries(i) as e}
+                        <li>
+                          <span class="obs-date">{e.date ?? 'No date'}</span><span class="obs-species">{e.species}</span>
+                          <button type="button" class="obs-del" title="Remove this obs from {c.name}" aria-label="Remove obs {e.date ?? ''} from {c.name}" onclick={() => carte.removeChoiceEntry(i, e.record)}>×</button>
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
           {#if flowNotice}<div class="flow-hint">{flowNotice}</div>{/if}
         </section>
 
@@ -902,11 +995,13 @@
         {/if}
         -->
 
-        <!-- 3. Affichage : analyses et style des flux -->
+        <!-- section Display entière en pause (zone de croisements, mise en évidence…)
         {#if true}
         <section class="fsec">
+           titre "Display" et options d'affichage en pause
           <h3>Display</h3>
           {@render displayOptions()}
+          
           {#if showCrossHeat}
             <div class="cross-zone">
               {#if flowChainSize + (flowAll ? flowAllCount : 0) < 2}
@@ -935,6 +1030,7 @@
               {/if}
             </div>
           {/if}
+           mise en évidence d'une flowmap : en pause (highlightMode reste à false)
           <label class="check" title="With several flowmaps shown, click a station with a {dark ? 'white' : 'black'} ring to highlight that flowmap and draw its crossings with the others on it">
             <input type="checkbox" bind:checked={highlightMode} />
             Highlight one flowmap
@@ -945,8 +1041,9 @@
               and the places where it crosses them are drawn on it, colored by how many flowmaps overlap. Click on the sea, or untick the box, to clear.
             </div>
           {/if}
+          
         </section>
-        {/if}
+        -->
        </fieldset>
       </div>
     {/if}
@@ -1504,6 +1601,39 @@
     font-size: 0.9rem;
     line-height: 1;
   }
+  .choices-head { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.9rem; }
+  .choices-head h4 { margin: 0; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--faint); }
+  .choices-count { font-size: 0.7rem; border-radius: 9px; padding: 0 0.4rem; background: var(--panel); border: 1px solid var(--border); }
+  .choices-empty { font-size: 0.8rem; color: var(--faint); padding: 0.4rem 0; }
+  .choice-cards { list-style: none; margin: 0.4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+  .choice-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow: hidden; }
+  .choice-card.active { border-color: #ff7f66; box-shadow: 0 0 0 1px #ff7f66; }
+  .choice-top { display: flex; align-items: stretch; }
+  .choice-card button { width: auto; background: none; color: var(--text); }
+  .choice-card .choice-toggle { width: 100%; }
+  .choice-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem; padding: 0.6rem 0.75rem; text-align: left; }
+  .choice-main:hover { background: rgba(127, 127, 127, 0.1); }
+  .choice-name { font-size: 0.95rem; font-weight: 700; }
+  .choice-meta { font-size: 0.78rem; color: var(--faint); }
+  .choice-del { flex: none; padding: 0 0.8rem; font-size: 1.2rem; line-height: 1; }
+  .choice-del:hover { color: #e5484d; }
+  .choice-toggle { display: block; width: 100%; text-align: left; padding: 0.35rem 0.75rem; font-size: 0.75rem; border-top: 1px solid var(--border); color: var(--faint); }
+  .choice-toggle:hover { background: rgba(127, 127, 127, 0.1); color: var(--text); }
+  .choice-obs { list-style: none; margin: 0; padding: 0.3rem 0.75rem 0.5rem; max-height: 220px; overflow-y: auto; border-top: 1px solid var(--border); font-size: 0.78rem; }
+  .choice-obs li { display: flex; gap: 0.6rem; padding: 0.12rem 0; }
+  .obs-date { flex: none; font-variant-numeric: tabular-nums; }
+  .choice-card .obs-del { flex: none; margin-left: auto; padding: 0 0.3rem; font-size: 1rem; line-height: 1; color: var(--faint); }
+  .choice-card .obs-del:hover { color: #e5484d; }
+  .obs-species { color: var(--faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sel-actions { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.5rem; }
+  .tools-row { display: flex; gap: 0.4rem; }
+  .flow-card .tools-row button { flex: 1 1 0; width: auto; }
+  .flow-card .tools-row button.all { width: auto; margin-top: 0; }
+  .tools-row button.on { background: var(--flow-accent); color: #fff; }
+  .sel-actions button.primary { background: var(--flow-accent); color: #fff; font-weight: 700; padding: 0.5rem; }
+  .sel-actions button.link { background: none; color: var(--faint); font-size: 0.8rem; }
+  .sel-actions button.link:hover { color: var(--text); }
+  .saved-note { font-size: 0.8rem; color: var(--faint); text-align: center; padding: 0.2rem 0; }
   .choice-actions {
     display: flex;
     flex-wrap: wrap;

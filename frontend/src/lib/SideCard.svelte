@@ -1,14 +1,10 @@
 <script>
-  // Fiche de réglages d'un côté de la comparaison (flottante, dans la carte).
-  // `draft` est modifié librement ; rien ne change à l'écran tant qu'on n'a pas cliqué sur « Show ».
   let {
     side, where, color, centered = false, advanced = false, versions = ['v3'], draft = $bindable(), choices = [], speciesList = [], periodLabel = '',
     active = false, onactivate, onuse, notice = '', dirty = false, busy = false, onshow,
   } = $props()
 
   let open = $state(true)
-  // Un clic sur une fiche qui n'est pas active l'active (la heatmap règle alors son côté) et la déplie ; il ne la replie pas.
-  // Seul un clic sur l'en-tête d'une fiche déjà active bascule ouvert / fermé.
   let justActivated = false
   function toggle() {
     if (justActivated) { open = true; return }
