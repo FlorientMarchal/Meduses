@@ -85,4 +85,4 @@ http://localhost:8080. Voir [deploy/README.md](deploy/README.md).
   sur `http://127.0.0.1:8001`).
 - Cette branche ne contient que ce que le site utilise. Le code complet, avec les options non affichées (hexagones,
   couleur des points, infobulles, onglet Neighbors, comparaison en slider et en superposition, densité d'arrivées,
-  mise en valeur d'une flowmap, zone de croisements) et les commentaires explicatifs, est sur la branche `dev`.
+  mise en valeur d'une flowmap, zone de croisements) et les commentaires explicatifs, est sur la branche `historique`.

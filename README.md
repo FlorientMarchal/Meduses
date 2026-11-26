@@ -84,4 +84,4 @@ http://localhost:8080. See [deploy/README.md](deploy/README.md).
   `http://127.0.0.1:8001`).
 - This branch only contains what the site uses. The complete code, with the options that are not shown (hexagons,
   point colors, tooltips, neighbors tab, slider and overlay comparison, arrival density, highlight of one flowmap,
-  crossing zone) and the explanatory comments, is on the `dev` branch.
+  crossing zone) and the explanatory comments, is on the `historique` branch.
