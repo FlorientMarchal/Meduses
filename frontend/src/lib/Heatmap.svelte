@@ -37,7 +37,9 @@
     }
     const response = await fetch(url)
     const data = await response.json()
-    if (myRequest !== request) return
+    if (myRequest !== request) {
+      return
+    }
     const c = {}
     const yc = {}
     for (const d of data) {
@@ -90,7 +92,9 @@
   }
 
   let frames = $derived.by(() => {
-    if (dragRect === null) return selections
+    if (dragRect === null) {
+      return selections
+    }
     return [dragRect]
   })
 
@@ -123,10 +127,14 @@
   })
 
   $effect(() => {
-    if (!svgEl) return
+    if (!svgEl) {
+      return
+    }
     const update = () => {
       const w = svgEl.getBoundingClientRect().width
-      if (w > LABEL_PX) unitPx = (w - LABEL_PX) / (years.length * CELL_W)
+      if (w > LABEL_PX) {
+        unitPx = (w - LABEL_PX) / (years.length * CELL_W)
+      }
     }
     update()
     const observer = new ResizeObserver(update)
@@ -136,7 +144,9 @@
   let tip = $state(null)
 
   function getTipText(year, m) {
-    if (m === 0) return `${year} : ${yearCounts[year] || 0} observations`
+    if (m === 0) {
+      return `${year} : ${yearCounts[year] || 0} observations`
+    }
     return `${MONTHS[m - 1]} ${year} : ${counts[`${year}-${m}`] || 0} observations`
   }
 
@@ -147,7 +157,9 @@
   }
 
   function getCellAt(event, clamp) {
-    if (box === null) measureBox()
+    if (box === null) {
+      measureBox()
+    }
     const viewBox = svgEl.viewBox.baseVal
     const p = {
       x: (event.clientX - box.left) * viewBox.width / box.width,
@@ -155,22 +167,35 @@
     }
 
     let i = Math.floor((p.x - LEFT) / CELL_W)
-    if (clamp) i = Math.min(years.length - 1, Math.max(0, i))
-    if (i < 0 || i >= years.length) return null
+    if (clamp) {
+      i = Math.min(years.length - 1, Math.max(0, i))
+    }
+    if (i < 0 || i >= years.length) {
+      return null
+    }
 
     let m = null
-    if (p.y >= 0 && p.y < monthsH) m = Math.floor(p.y / cellH) + 1
-    else if (p.y >= yearRow - 1.5 && p.y < yearRow + cellH) m = 0
-    else if (clamp && p.y >= monthsH) m = 0
-    else if (clamp) m = 1
-    if (m === null) return null
+    if (p.y >= 0 && p.y < monthsH) {
+      m = Math.floor(p.y / cellH) + 1
+    } else if (p.y >= yearRow - 1.5 && p.y < yearRow + cellH) {
+      m = 0
+    } else if (clamp && p.y >= monthsH) {
+      m = 0
+    } else if (clamp) {
+      m = 1
+    }
+    if (m === null) {
+      return null
+    }
     return { year: years[i], month: m }
   }
 
   function onMouseDown(event) {
     measureBox()
     const cell = getCellAt(event, false)
-    if (cell === null) return
+    if (cell === null) {
+      return
+    }
     event.preventDefault()
     startDrag(cell.year, cell.month)
   }
@@ -190,17 +215,25 @@
   }
 
   function onMouseLeave() {
-    if (anchorYear === null) box = null
+    if (anchorYear === null) {
+      box = null
+    }
     hoverYear = null
     hoverMonth = null
     tip = null
   }
 
   function onWindowMouseMove(event) {
-    if (anchorYear === null) return
-    if (svgEl.contains(event.target)) return
+    if (anchorYear === null) {
+      return
+    }
+    if (svgEl.contains(event.target)) {
+      return
+    }
     const cell = getCellAt(event, true)
-    if (cell) moveDrag(cell.year, cell.month)
+    if (cell) {
+      moveDrag(cell.year, cell.month)
+    }
   }
 
   function startDrag(year, m) {
@@ -210,11 +243,15 @@
   }
 
   function moveDrag(year, m) {
-    if (anchorYear !== null) dragRect = makeRectangle(year, m)
+    if (anchorYear !== null) {
+      dragRect = makeRectangle(year, m)
+    }
   }
 
   function endDrag() {
-    if (anchorYear === null) return
+    if (anchorYear === null) {
+      return
+    }
     const rect = dragRect
     anchorYear = null
     anchorMonth = null
@@ -223,8 +260,11 @@
     const single = rect.y1 === rect.y2 && rect.m1 === rect.m2
     const already = selections.some(r => isSameRectangle(r, rect))
 
-    if (already && single && selections.length === 1) onselect([])
-    else onselect([rect])
+    if (already && single && selections.length === 1) {
+      onselect([])
+    } else {
+      onselect([rect])
+    }
   }
 </script>
 

@@ -55,13 +55,10 @@ export function countColorScale(max) {
 }
 export const countGradient = () => gradient(t => countColorScale(1)(t))
 
-const flowScale = d3.piecewise(d3.interpolateLab, ['#1b7a3d', '#8cc63f', '#f59e0b'])
-export const flowTimeColor = t => flowScale(t)
+export const flowTimeColor = t => d3.interpolateCividis(t)
 export const flowGradient = () => gradient(flowTimeColor)
 
-export const candidateColor = weight => dark
-  ? d3.interpolateYlOrRd(0.2 + 0.55 * Math.sqrt(weight))
-  : d3.interpolateYlOrRd(0.35 + 0.65 * Math.sqrt(weight))
+export const candidateColor = weight => d3.interpolateBuGn(0.2 + 0.8 * Math.sqrt(weight))
 export const candidateGradient = () => gradient(candidateColor)
 
 export const crossingHeatColor = t => d3.interpolateMagma(0.3 + 0.5 * t)

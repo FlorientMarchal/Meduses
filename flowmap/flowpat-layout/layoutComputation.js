@@ -13,7 +13,9 @@ function createTrajectories(nodes, points){
   const index = new Map();
   for (const p of points) {
     const key = `${p.parentId}|${p.childId}|${p.arrival ? 1 : 0}|${p.defaultPoint === undefined ? 'a' : 'c'}`;
-    if (!index.has(key)) index.set(key, p);
+    if (!index.has(key)) {
+      index.set(key, p);
+    }
   }
   const lookup = (parentId, childId, arrival, control) =>
     index.get(`${parentId}|${childId}|${arrival ? 1 : 0}|${control ? 'c' : 'a'}`);

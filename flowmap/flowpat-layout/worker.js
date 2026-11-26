@@ -242,7 +242,9 @@ self.onmessage = function (e) {
     const out = [];
     for (const id of e.data.currentNodeIds) {
       const r = processNode(set.byId.get(id), set.nodesArray);
-      for (let i = 0; i < r.length; i++) out.push(r[i]);
+      for (let i = 0; i < r.length; i++) {
+        out.push(r[i]);
+      }
     }
     self.postMessage(out);
     return;

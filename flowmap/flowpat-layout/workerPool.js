@@ -33,7 +33,9 @@ export class WorkerPool {
   }
 
   _processQueue() {
-    if (this.queue.length === 0 || this.idleWorkers.length === 0) return;
+    if (this.queue.length === 0 || this.idleWorkers.length === 0) {
+      return;
+    }
 
     const worker = this.idleWorkers.pop();
     const task = this.queue.shift();

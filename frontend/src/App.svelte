@@ -35,7 +35,9 @@
   function pageBackground() {
     for (const element of [document.querySelector('.stage'), document.body]) {
       const color = getComputedStyle(element).backgroundColor
-      if (!/rgba\(.*, 0\)|transparent/.test(color)) return color
+      if (!/rgba\(.*, 0\)|transparent/.test(color)) {
+        return color
+      }
     }
     return '#fff'
   }
@@ -60,7 +62,9 @@
   }
 
   async function exportAs(format) {
-    if (!carte || exportBusy) return
+    if (!carte || exportBusy) {
+      return
+    }
     exporting = true
     exportError = ''
     try {
@@ -96,8 +100,12 @@
   }
 
   function setCompare(on) {
-    if (on === compare) return
-    if (flowChainSize > 0 || flowAll) carte.exitFlowmap()
+    if (on === compare) {
+      return
+    }
+    if (flowChainSize > 0 || flowAll) {
+      carte.exitFlowmap()
+    }
     lassoMode = false
     editing = false
     compare = on
@@ -134,7 +142,9 @@
   let lastChoiceCount = -1
   $effect(() => {
     const n = choiceList.length
-    if (n !== lastChoiceCount) { if (lastChoiceCount !== -1) openChoices = {}; lastChoiceCount = n }
+    if (n !== lastChoiceCount) { if (lastChoiceCount !== -1) {
+      openChoices = {};
+    } lastChoiceCount = n }
   })
   const choiceEntries = i => {
     choiceList
@@ -151,7 +161,9 @@
   let species = $derived(speciesList.find(s => s.name === speciesSearch)?.id ?? '')
   $effect(() => {
     const chosen = species
-    if (!chosen || !carte) return
+    if (!chosen || !carte) {
+      return
+    }
     const timer = setTimeout(() => carte.applySpecies(chosen), 800)
     return () => clearTimeout(timer)
   })
@@ -203,10 +215,16 @@
   }
 
   function measureLeft() {
-    if (!leftEl || !mapEl || !heatmapEl) return
-    if (heatmapAnimating || heatmapHidden) return
+    if (!leftEl || !mapEl || !heatmapEl) {
+      return
+    }
+    if (heatmapAnimating || heatmapHidden) {
+      return
+    }
     const svg = heatmapEl.querySelector('svg:not(.chev)')
-    if (!svg) return
+    if (!svg) {
+      return
+    }
     const svgHeight = svg.getBoundingClientRect().height
     const fullHeight = svgHeight * mapEl.clientWidth / heatmapEl.clientWidth
     const heatmapHeight = svg.parentElement.getBoundingClientRect().height - svgHeight + fullHeight
@@ -246,7 +264,9 @@
   )
 
   function resetAll() {
-    if (flowChainSize > 0 || flowAll) carte.exitFlowmap()
+    if (flowChainSize > 0 || flowAll) {
+      carte.exitFlowmap()
+    }
     carte.clearChoices()
     compare = false
     lassoMode = false
@@ -271,7 +291,9 @@
   }
 
   $effect(() => {
-    if (compare) return
+    if (compare) {
+      return
+    }
     untrack(() => {
       paneSource = { A: 'period', B: 'period' }
       applied = { A: null, B: null }
@@ -284,15 +306,25 @@
   $effect(() => {
     const n = choiceList.length
     untrack(() => {
-      for (const side of ['A', 'B']) if (paneSource[side].startsWith('c') && +paneSource[side].slice(1) >= n) paneSource[side] = 'period'
+      for (const side of ['A', 'B']) {
+        if (paneSource[side].startsWith('c') && +paneSource[side].slice(1) >= n) {
+          paneSource[side] = 'period'
+        }
+      }
     })
   })
 
   function selectionLabel(r) {
     let years = `${r.y1} – ${r.y2}`
-    if (r.y1 === r.y2) years = `${r.y1}`
-    if (r.m1 === 1 && r.m2 === 12) return years
-    if (r.m1 === r.m2) return `${MONTHS[r.m1 - 1]} ${years}`
+    if (r.y1 === r.y2) {
+      years = `${r.y1}`
+    }
+    if (r.m1 === 1 && r.m2 === 12) {
+      return years
+    }
+    if (r.m1 === r.m2) {
+      return `${MONTHS[r.m1 - 1]} ${years}`
+    }
     return `${MONTHS[r.m1 - 1]} – ${MONTHS[r.m2 - 1]} ${years}`
   }
 
@@ -301,8 +333,12 @@
   }
 
   function periodLabel() {
-    if (selections.length === 0) return `${yearFirst} – ${yearLast}`
-    if (selections.length === 1) return selectionLabel(selections[0])
+    if (selections.length === 0) {
+      return `${yearFirst} – ${yearLast}`
+    }
+    if (selections.length === 1) {
+      return selectionLabel(selections[0])
+    }
     return `${selections.length} selections`
   }
 

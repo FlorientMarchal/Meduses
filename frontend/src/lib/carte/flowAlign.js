@@ -2,118 +2,132 @@ import * as d3 from 'd3'
 
 export const FLOW_FADE_DAYS = 10
 
-const MERGED_THICKEST = 2
+const THICKEST_FLOW = 2
 
-function fadeShare(time) {
-  return Math.max(0, 1 - time / FLOW_FADE_DAYS)
+function remainingShift(time) {
+  const share = 1 - time / FLOW_FADE_DAYS
+  if (share < 0) {
+    return 0
+  }
+  return share
 }
 
-export function alignStart(nodes, anchor) {
-  const list = Object.values(nodes)
-  const start = list.find(node => node.role === 'start')
-  if (!start || !anchor) return
+export function alignStart(nodes, station) {
+  const allNodes = Object.values(nodes)
+  const startNode = allNodes.find(node => node.role === 'start')
 
-  const shiftLat = anchor.lat - start.lat
-  const shiftLon = anchor.lon - start.lon
-  for (const node of list) {
-    const share = fadeShare(node.time)
-    node.lat += shiftLat * share
-    node.lon += shiftLon * share
+  if (startNode !== undefined && station) {
+    const latShift = station.lat - startNode.lat
+    const lonShift = station.lon - startNode.lon
+    for (const node of allNodes) {
+      const share = remainingShift(node.time)
+      node.lat = node.lat + latShift * share
+      node.lon = node.lon + lonShift * share
+    }
   }
 }
 
-function computeShifts(merged, chain) {
-  const starts = []
-  for (const entry of chain) {
-    const start = entry.graph.nodes.find(node => node.role === 'start')
-    if (start && entry.anchor) {
-      starts.push({ start, anchor: entry.anchor })
+function shiftOfEachNode(merged, entries) {
+  const originalStarts = []
+  for (const entry of entries) {
+    const startNode = entry.graph.nodes.find(node => node.role === 'start')
+    if (startNode !== undefined && entry.anchor) {
+      originalStarts.push({ startNode: startNode, station: entry.anchor })
     }
   }
 
   const shifts = {}
 
   for (const node of merged.nodes) {
-    if (node.role !== 'start') continue
+    if (node.role === 'start') {
+      let closeStarts = originalStarts.filter(original =>
+        Math.abs(original.startNode.lat - node.lat) < 0.0001 && Math.abs(original.startNode.lon - node.lon) < 0.0001)
+      if (closeStarts.length === 0) {
+        closeStarts = originalStarts.filter(original =>
+          Math.abs(original.startNode.lat - node.lat) < 0.2 && Math.abs(original.startNode.lon - node.lon) < 0.2)
+      }
 
-    const closeTo = limit => starts.filter(s =>
-      Math.abs(s.start.lat - node.lat) < limit && Math.abs(s.start.lon - node.lon) < limit)
-    let near = closeTo(1e-4)
-    if (near.length === 0) {
-      near = closeTo(0.2)
-    }
-
-    if (near.length === 0) {
-      shifts[node.id] = [0, 0]
-    } else {
-      shifts[node.id] = [
-        d3.mean(near, s => s.anchor.lat - s.start.lat),
-        d3.mean(near, s => s.anchor.lon - s.start.lon),
-      ]
+      if (closeStarts.length === 0) {
+        shifts[node.id] = [0, 0]
+      } else {
+        const latShift = d3.mean(closeStarts, original => original.station.lat - original.startNode.lat)
+        const lonShift = d3.mean(closeStarts, original => original.station.lon - original.startNode.lon)
+        shifts[node.id] = [latShift, lonShift]
+      }
     }
   }
 
-  const incoming = {}
+  const flowsArriving = {}
   for (const edge of merged.edges) {
-    if (!incoming[edge.target]) incoming[edge.target] = []
-    incoming[edge.target].push(edge)
-  }
-  const byTime = [...merged.nodes].sort((a, b) => a.time - b.time)
-  for (const node of byTime) {
-    if (shifts[node.id]) continue
-
-    let total = 0
-    let sumLat = 0
-    let sumLon = 0
-    for (const edge of incoming[node.id] || []) {
-      const parentShift = shifts[edge.source]
-      if (!parentShift) continue
-      total += edge.trajectories
-      sumLat += parentShift[0] * edge.trajectories
-      sumLon += parentShift[1] * edge.trajectories
+    if (flowsArriving[edge.target] === undefined) {
+      flowsArriving[edge.target] = []
     }
-    shifts[node.id] = total > 0 ? [sumLat / total, sumLon / total] : [0, 0]
+    flowsArriving[edge.target].push(edge)
+  }
+
+  const nodesByTime = [...merged.nodes].sort((first, second) => first.time - second.time)
+  for (const node of nodesByTime) {
+    if (shifts[node.id] === undefined) {
+      let trajectories = 0
+      let latSum = 0
+      let lonSum = 0
+      const arriving = flowsArriving[node.id] || []
+      for (const edge of arriving) {
+        const parentShift = shifts[edge.source]
+        if (parentShift) {
+          trajectories = trajectories + edge.trajectories
+          latSum = latSum + parentShift[0] * edge.trajectories
+          lonSum = lonSum + parentShift[1] * edge.trajectories
+        }
+      }
+
+      if (trajectories > 0) {
+        shifts[node.id] = [latSum / trajectories, lonSum / trajectories]
+      } else {
+        shifts[node.id] = [0, 0]
+      }
+    }
   }
 
   return shifts
 }
 
-export function scaleMerged(merged, key, chain) {
-  const shifts = computeShifts(merged, chain)
+export function scaleMerged(merged, key, entries) {
+  const shifts = shiftOfEachNode(merged, entries)
 
-  let maxTrajectories = 1
-  const incoming = {}
-  const outgoing = {}
+  let biggestFlow = 1
+  const entering = {}
+  const leaving = {}
   for (const edge of merged.edges) {
-    maxTrajectories = Math.max(maxTrajectories, edge.trajectories)
-    incoming[edge.target] = (incoming[edge.target] || 0) + edge.trajectories
-    outgoing[edge.source] = (outgoing[edge.source] || 0) + edge.trajectories
+    biggestFlow = Math.max(biggestFlow, edge.trajectories)
+    entering[edge.target] = (entering[edge.target] || 0) + edge.trajectories
+    leaving[edge.source] = (leaving[edge.source] || 0) + edge.trajectories
   }
-  const factor = MERGED_THICKEST / maxTrajectories
+  const pixelsPerTrajectory = THICKEST_FLOW / biggestFlow
 
   const nodes = merged.nodes.map(node => {
-    const [shiftLat, shiftLon] = shifts[node.id] || [0, 0]
-    const share = fadeShare(node.time)
-    const traffic = Math.max(incoming[node.id] || 0, outgoing[node.id] || 0)
+    const shift = shifts[node.id] || [0, 0]
+    const share = remainingShift(node.time)
+    const traffic = Math.max(entering[node.id] || 0, leaving[node.id] || 0)
     return {
       ...node,
-      lat: node.lat + shiftLat * share,
-      lon: node.lon + shiftLon * share,
-      weight: traffic * factor,
+      lat: node.lat + shift[0] * share,
+      lon: node.lon + shift[1] * share,
+      weight: traffic * pixelsPerTrajectory,
     }
   })
-  const edges = merged.edges.map(edge => ({ ...edge, weight: edge.trajectories * factor }))
+  const edges = merged.edges.map(edge => ({ ...edge, weight: edge.trajectories * pixelsPerTrajectory }))
 
-  const times = new Map()
+  const nodeTimes = new Map()
   for (const node of nodes) {
-    times.set(String(node.id), node.time)
+    nodeTimes.set(String(node.id), node.time)
   }
 
   return {
     record: 'merged-' + key,
     anchor: null,
     offset: 0,
-    times,
-    graph: { ...merged, nodes, edges },
+    times: nodeTimes,
+    graph: { ...merged, nodes: nodes, edges: edges },
   }
 }

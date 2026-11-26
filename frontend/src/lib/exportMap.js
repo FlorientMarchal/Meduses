@@ -31,16 +31,26 @@ export class SvgContext {
 
 function gradientStops(css) {
   const m = /linear-gradient\((.*)\)/.exec(css)
-  if (!m) return null
+  if (!m) {
+    return null
+  }
   const parts = []
   let depth = 0, cur = ''
   for (const ch of m[1]) {
-    if (ch === '(') depth++
-    if (ch === ')') depth--
-    if (ch === ',' && depth === 0) { parts.push(cur.trim()); cur = '' } else cur += ch
+    if (ch === '(') {
+      depth++
+    }
+    if (ch === ')') {
+      depth--
+    }
+    if (ch === ',' && depth === 0) { parts.push(cur.trim()); cur = '' } else {
+      cur += ch
+    }
   }
   parts.push(cur.trim())
-  if (/^(to |[\d.]+deg)/.test(parts[0])) parts.shift()
+  if (/^(to |[\d.]+deg)/.test(parts[0])) {
+    parts.shift()
+  }
   return parts.map((p, i) => {
     const mm = /^(.*?)\s+([\d.]+)%$/.exec(p)
     return { color: mm ? mm[1] : p, at: mm ? +mm[2] : (parts.length > 1 ? 100 * i / (parts.length - 1) : 0) }
@@ -49,7 +59,9 @@ function gradientStops(css) {
 
 function legendToSvg(root, origin, defs, prefix) {
   const legends = root.querySelector('.legends')
-  if (!legends) return ''
+  if (!legends) {
+    return ''
+  }
   const out = []
   const rel = r => ({ x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height })
   const box = rel(legends.getBoundingClientRect())
@@ -60,7 +72,9 @@ function legendToSvg(root, origin, defs, prefix) {
     for (const node of el.childNodes) {
       if (node.nodeType === 3) {
         const text = node.textContent.replace(/\s+/g, ' ').trim()
-        if (!text) continue
+        if (!text) {
+          continue
+        }
         const range = document.createRange()
         range.selectNodeContents(node)
         const r = rel(range.getBoundingClientRect())
@@ -78,7 +92,9 @@ function legendToSvg(root, origin, defs, prefix) {
             defs.push(`<linearGradient id="${id}" x1="0" x2="1" y1="0" y2="0">${stops.map(s => `<stop offset="${s.at}%" stop-color="${esc(s.color)}"/>`).join('')}</linearGradient>`)
           }
           out.push(`<rect x="${num(r.x)}" y="${num(r.y)}" width="${num(r.w)}" height="${num(r.h)}" fill="${stops ? `url(#${id})` : esc(st.backgroundColor)}"/>`)
-        } else walk(node)
+        } else {
+          walk(node)
+        }
       }
     }
   }
@@ -89,7 +105,9 @@ function legendToSvg(root, origin, defs, prefix) {
 const shorten = svg => svg.replace(/ d="([^"]*)"/g, (_, d) => ` d="${d.replace(/(\d+\.\d)\d+/g, '$1').replace(/\.0(?!\d)/g, '')}"`)
 
 function prefixIds(xml, prefix) {
-  if (!prefix) return xml
+  if (!prefix) {
+    return xml
+  }
   return xml.replace(/ id="([^"]+)"/g, ` id="${prefix}$1"`).replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`)
 }
 
@@ -106,7 +124,11 @@ export function buildParts(parts) {
   clone.setAttribute('height', num(H))
   const FLOWS = '__flows__'
   if (parts.flowPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', FLOWS); clone.appendChild(mark) }
-  if (parts.analysisSvgEl) for (const node of parts.analysisSvgEl.childNodes) clone.appendChild(node.cloneNode(true))
+  if (parts.analysisSvgEl) {
+    for (const node of parts.analysisSvgEl.childNodes) {
+      clone.appendChild(node.cloneNode(true))
+    }
+  }
   const defs = []
   const origin = parts.wrapperEl.getBoundingClientRect()
   const legend = legendToSvg(parts.wrapperEl, origin, defs, prefix)
@@ -144,7 +166,9 @@ export function withTitle(svg, width, height, title, date) {
   const font = getComputedStyle(document.body).fontFamily
   const inner = svg.replace('<svg ', `<svg y="${bar}" `)
   const room = Math.max(10, Math.floor((width - 130) / 7.5))
-  if (title.length > room) title = title.slice(0, room - 1) + '…'
+  if (title.length > room) {
+    title = title.slice(0, room - 1) + '…'
+  }
   return {
     height: height + bar,
     svg: open(width, height + bar)
@@ -183,10 +207,14 @@ export function downloadPng(svg, W, H, name, factor = 2) {
         c.width = Math.max(1, Math.round(W * factor))
         c.height = Math.max(1, Math.round(H * factor))
         const g = c.getContext('2d')
-        if (!g) throw new Error('canvas unavailable')
+        if (!g) {
+          throw new Error('canvas unavailable')
+        }
         g.drawImage(img, 0, 0, c.width, c.height)
         c.toBlob(b => {
-          if (!b) return reject(new Error('The image is too large to be exported as PNG: use SVG'))
+          if (!b) {
+            return reject(new Error('The image is too large to be exported as PNG: use SVG'))
+          }
           save(b, `${name}.png`)
           resolve()
         }, 'image/png')

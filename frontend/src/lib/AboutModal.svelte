@@ -6,7 +6,9 @@
   }
 
   function backdropClick(e) {
-    if (e.target === dialog) dialog.close()
+    if (e.target === dialog) {
+      dialog.close()
+    }
   }
 </script>
 
