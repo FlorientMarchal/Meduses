@@ -21,27 +21,31 @@
 
     <h2 id="about-title">Jellyfish Dynamics</h2>
     <p class="lead">
-      Explore jellyfish observations in the Mediterranean and the <strong>flowmaps</strong> showing where a jellyfish
-      observed at a given point may come from, based on simulated trajectories.
+      Explore jellyfish observations in the Mediterranean, and the flowmaps showing
+      where an animal observed at a given point may come from, based on back-tracked drift trajectories.
     </p>
 
     <h3>How to use it</h3>
     <ul>
-      <li><strong>Filters</strong>: choose a species and a period. Click a month or a year in the heatmap at the bottom.</li>
-      <li><strong>Select</strong>: show one flowmap (click a ringed station), all the flowmaps of a period, or a lasso
-        selection, with analyses such as arrival density and crossings.</li>
-      <li><strong>Neighbors</strong>: start from a flowmap and chain its nearest neighbors, with an adjustable radius and
-        date window.</li>
-      <li><strong>Compare</strong>: put two views side by side, as a slider or as an overlay.</li>
-      <li><strong>Export</strong>: save the map as PNG or SVG, legend included. Saved selections stay in your browser.</li>
+      <li>Start: choose a species, then a period in the heatmap at the bottom (click a month, or drag
+        over several). The other controls unlock step by step.</li>
+      <li>View: switch between the flowmaps and the heatmap of their crossings.
+        Observations shows or hides the neighbor observations (in green). The search radius and the
+        date window set what counts as a neighbor.</li>
+      <li>Select: click a station on the map, use Show all for the whole period, or draw a
+        lasso around several stations. Several observations are merged into a single flowmap (up to 300). Add or
+        remove observations from the selection at any time.</li>
+      <li>Saved choices: press Save as a choice to keep a selection. Choices are named after
+        their month and year and sorted by date; open one to see its observations and remove any of them.
+        They stay in your browser and are tied to the species.</li>
+      <li>Undo: the arrows above the selection, or Ctrl + Z (redo with
+        Ctrl + Shift + Z), step back through your choices and selections.</li>
+      <li>Compare: each row shows two saved choices side by side, zooming and moving together. Use
+        + Add a row to compare more (up to three rows, independent of each other) and Remove row to
+        take one away.</li>
+      <li>Export: save the map, or all the compared maps, as PNG or SVG with its legend and an
+        optional title line.</li>
     </ul>
-
-    <h3>Data</h3>
-    <p>
-      Observations come from ? database. Flowmaps are computed in your browser from precomputed
-      graphs (100 simulated trajectories per observation, up to 90 days), so the first display of a large selection can
-      take a little while.
-    </p>
 
     <h3>Credits</h3>
     <p>Project by LIRMM and MARBEC.</p>

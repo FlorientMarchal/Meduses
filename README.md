@@ -18,9 +18,12 @@ LIRMM / MARBEC project.
   - **Select**: show one flowmap (click a station), all the flowmaps of a period, or a lasso selection; edit the
     selection (add or remove stations). Several flowmaps are merged into a single one, computed by the server and
     kept in `flowmap/pelagia_multi/`.
-  - **Compare**: two maps side by side that zoom and move together, each showing a saved choice.
+  - **Compare**: rows of two maps side by side, each showing a saved choice. The two maps of a row zoom and move
+    together; up to three rows, independent of each other (add or remove a row).
 - **Saved choices**: named after their month and year and always sorted by date, each with the list of its
   observations (any of them can be removed). Kept in the browser (`localStorage`) and tied to the species.
+- **Undo / redo** (arrow buttons or Ctrl + Z / Ctrl + Shift + Z): steps back through the choices and the displayed
+  selection.
 - **PNG and SVG export** of the map as displayed, legend included, also for the compared maps, with an optional title
   line (period, species, number of flowmaps, date).
 - **Dark mode**.

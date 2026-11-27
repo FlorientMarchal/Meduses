@@ -67,7 +67,7 @@ def load_data():
     if data is not None:
         return data
 
-    h3_columns = ", ".join([f"h3_res{r}" for r in range(10)])
+    h3_columns = ", ".join([f"h3_res{resolution}" for resolution in range(10)])
     rows = query(f"SELECT station_id, latitude, longitude, {h3_columns} FROM station")
 
     coords = {}
@@ -113,10 +113,10 @@ def load_data():
         GROUP BY station_id, fieldwork_year, fieldwork_month, worms_id
     """)
     obs = {}
-    for station_id, year, month, worms_id, n in rows:
+    for station_id, year, month, worms_id, observation_count in rows:
         if station_id in coords:
             obs.setdefault(station_id, []).append(
-                {"year": year, "month": month, "date": None, "species": str(worms_id), "n": n})
+                {"year": year, "month": month, "date": None, "species": str(worms_id), "n": observation_count})
 
     rows = query("""
         SELECT station_id, fieldwork_year, fieldwork_month, fieldwork_day, worms_id, COUNT(*)
@@ -125,7 +125,7 @@ def load_data():
         GROUP BY station_id, fieldwork_year, fieldwork_month, fieldwork_day, worms_id
     """)
     obs_dates = {}
-    for station_id, year, month, day, worms_id, n in rows:
+    for station_id, year, month, day, worms_id, observation_count in rows:
         if station_id not in coords:
             continue
         try:
@@ -133,7 +133,7 @@ def load_data():
         except ValueError:
             continue
         obs_dates.setdefault(station_id, []).append(
-            {"year": year, "month": month, "date": obs_date, "species": str(worms_id), "n": n})
+            {"year": year, "month": month, "date": obs_date, "species": str(worms_id), "n": observation_count})
 
     data = {
         "coords": coords,
@@ -161,8 +161,8 @@ def parse_ranges(ranges):
     return result
 
 
-def is_in_range(year, month, r):
-    y1, y2, m1, m2 = r
+def is_in_range(year, month, date_range):
+    y1, y2, m1, m2 = date_range
     if year is None or year < y1 or year > y2:
         return False
     if m1 == 1 and m2 == 12:
@@ -173,8 +173,8 @@ def is_in_range(year, month, r):
 def is_in_any_range(year, month, ranges):
     if len(ranges) == 0:
         return True
-    for r in ranges:
-        if is_in_range(year, month, r):
+    for date_range in ranges:
+        if is_in_range(year, month, date_range):
             return True
     return False
 
@@ -191,30 +191,30 @@ def make_filters(ranges="", species="", ref_date=None, window=30):
     }
 
 
-def matches_filters(o, f):
-    if f["species_ids"] is not None and o["species"] not in f["species_ids"]:
+def matches_filters(observation, filters):
+    if filters["species_ids"] is not None and observation["species"] not in filters["species_ids"]:
         return False
-    if not is_in_any_range(o["year"], o["month"], f["ranges"]):
+    if not is_in_any_range(observation["year"], observation["month"], filters["ranges"]):
         return False
-    if f["ref_date"] is not None:
-        if o["date"] is None:
+    if filters["ref_date"] is not None:
+        if observation["date"] is None:
             return False
-        if abs((o["date"] - f["ref_date"]).days) > f["window"]:
+        if abs((observation["date"] - filters["ref_date"]).days) > filters["window"]:
             return False
     return True
 
 
-def get_obs(station_id, f):
-    d = load_data()
-    if f["ref_date"] is None:
-        liste = d["obs"].get(station_id, [])
+def get_obs(station_id, filters):
+    database = load_data()
+    if filters["ref_date"] is None:
+        station_observations = database["obs"].get(station_id, [])
     else:
-        liste = d["obs_dates"].get(station_id, [])
+        station_observations = database["obs_dates"].get(station_id, [])
 
     result = []
-    for o in liste:
-        if matches_filters(o, f):
-            result.append(o)
+    for observation in station_observations:
+        if matches_filters(observation, filters):
+            result.append(observation)
     return result
 
 
@@ -242,7 +242,7 @@ def cells_in_box(lat_max, lon_min, lat_min, lon_max, res):
 
 
 def stations_around(center_lat, center_lon, radius):
-    d = load_data()
+    database = load_data()
     res = pick_resolution(radius)
     origin = h3.latlng_to_cell(center_lat, center_lon, res)
     edge = h3.average_hexagon_edge_length(res, unit="km")
@@ -250,17 +250,17 @@ def stations_around(center_lat, center_lon, radius):
 
     result = []
     for cell in h3.grid_disk(origin, k):
-        for station_id in d["cell_index"][res].get(cell, []):
-            lat, lon = d["coords"][station_id]
+        for station_id in database["cell_index"][res].get(cell, []):
+            lat, lon = database["coords"][station_id]
             if h3.great_circle_distance((center_lat, center_lon), (lat, lon), unit="km") <= radius:
                 result.append(station_id)
     return result
 
 
 def stations_in_box(lat_max, lon_min, lat_min, lon_max, res=None, exact=False):
-    d = load_data()
+    database = load_data()
     if lat_max is None:
-        return d["station_ids"]
+        return database["station_ids"]
 
     if res is None:
         span_km = h3.great_circle_distance((lat_max, lon_min), (lat_min, lon_max), unit="km")
@@ -273,14 +273,14 @@ def stations_in_box(lat_max, lon_min, lat_min, lon_max, res=None, exact=False):
 
     candidates = []
     for cell in cells:
-        candidates.extend(d["cell_index"][res].get(cell, []))
+        candidates.extend(database["cell_index"][res].get(cell, []))
 
     if not exact:
         return candidates
 
     result = []
     for station_id in candidates:
-        lat, lon = d["coords"][station_id]
+        lat, lon = database["coords"][station_id]
         if lat_min <= lat <= lat_max and lon_min <= lon <= lon_max:
             result.append(station_id)
     return result
@@ -320,28 +320,28 @@ def check_record(record):
 
 @app.get("/api/flowmaps")
 def flowmaps(ranges: str = "", species: str = ""):
-    d = load_data()
-    f = make_filters(ranges=ranges, species=species)
+    database = load_data()
+    filters = make_filters(ranges=ranges, species=species)
 
     result = []
     for record_id, station_id, year, month, day, worms_id in flowmap_observations():
-        if station_id not in d["numbers"]:
+        if station_id not in database["numbers"]:
             continue
-        o = {"year": year, "month": month, "date": None, "species": str(worms_id)}
-        if not matches_filters(o, f):
+        observation = {"year": year, "month": month, "date": None, "species": str(worms_id)}
+        if not matches_filters(observation, filters):
             continue
-        lat, lon = d["coords"][station_id]
+        lat, lon = database["coords"][station_id]
         flow_date = None
         if year and month and day:
             flow_date = f"{year}-{month:02d}-{day:02d}"
         result.append({
             "record": record_id,
-            "id": d["numbers"][station_id],
+            "id": database["numbers"][station_id],
             "station": station_id,
             "lat": lat,
             "lon": lon,
             "date": flow_date,
-            "species": d["species_names"].get(str(worms_id), str(worms_id)),
+            "species": database["species_names"].get(str(worms_id), str(worms_id)),
         })
     return result
 
@@ -363,34 +363,34 @@ def compute_flowmap_candidates(record, radius, window, species):
     origin_date = date(year, month, day)
     origin_species = str(worms_id)
 
-    d = load_data()
+    database = load_data()
     best = {}
     for node in read_graph(record)["nodes"]:
         if node["time"] <= 0:
             continue
         target = origin_date - timedelta(days=round(node["time"]))
-        f = make_filters(species=species, ref_date=target, window=window)
+        filters = make_filters(species=species, ref_date=target, window=window)
         for station_id in stations_around(node["lat"], node["lon"], radius):
             if station_id == origin_station:
                 continue
             obs_list = []
-            for o in get_obs(station_id, f):
-                if o["species"] == origin_species:
-                    obs_list.append(o)
+            for observation in get_obs(station_id, filters):
+                if observation["species"] == origin_species:
+                    obs_list.append(observation)
             if len(obs_list) == 0:
                 continue
 
             found = best.get(station_id)
             if found is None or node["weight"] > found["weight"]:
-                dates = sorted({o["date"].isoformat() for o in obs_list})
+                dates = sorted({observation["date"].isoformat() for observation in obs_list})
                 best[station_id] = {
-                    "id": d["numbers"][station_id],
-                    "lat": d["coords"][station_id][0],
-                    "lon": d["coords"][station_id][1],
+                    "id": database["numbers"][station_id],
+                    "lat": database["coords"][station_id][0],
+                    "lon": database["coords"][station_id][1],
                     "weight": node["weight"],
                     "time": node["time"],
-                    "count": sum(o["n"] for o in obs_list),
-                    "gap": min(abs((o["date"] - target).days) for o in obs_list),
+                    "count": sum(observation["n"] for observation in obs_list),
+                    "gap": min(abs((observation["date"] - target).days) for observation in obs_list),
                     "dates": dates,
                 }
     return list(best.values())
@@ -410,23 +410,23 @@ def years():
 
 @app.get("/api/species")
 def species_list():
-    d = load_data()
+    database = load_data()
     counts = {}
-    for obs_list in d["obs"].values():
-        for o in obs_list:
-            counts[o["species"]] = counts.get(o["species"], 0) + o["n"]
+    for obs_list in database["obs"].values():
+        for observation in obs_list:
+            counts[observation["species"]] = counts.get(observation["species"], 0) + observation["n"]
 
     result = []
-    for value, ids in d["value_to_ids"].items():
-        n = sum(counts.get(worms_id, 0) for worms_id in ids)
-        if n > 0:
+    for value, ids in database["value_to_ids"].items():
+        species_total = sum(counts.get(worms_id, 0) for worms_id in ids)
+        if species_total > 0:
             result.append({
                 "id": value,
                 "name": value,
-                "rank": d["value_to_rank"].get(value, ""),
-                "count": n,
+                "rank": database["value_to_rank"].get(value, ""),
+                "count": species_total,
             })
-    result.sort(key=lambda s: s["name"])
+    result.sort(key=lambda item: item["name"])
     return result
 
 
@@ -437,17 +437,17 @@ def calendar(lat_max: float = None, lon_min: float = None, lat_min: float = None
 
 @lru_cache(maxsize=200)
 def compute_calendar(lat_max, lon_min, lat_min, lon_max, species):
-    f = make_filters(species=species)
+    filters = make_filters(species=species)
 
     station_ids = stations_in_box(lat_max, lon_min, lat_min, lon_max, exact=True)
 
     counts = {}
     for station_id in station_ids:
-        for o in get_obs(station_id, f):
-            if o["year"] is None or o["month"] is None:
+        for observation in get_obs(station_id, filters):
+            if observation["year"] is None or observation["month"] is None:
                 continue
-            key = (o["year"], o["month"])
-            counts[key] = counts.get(key, 0) + o["n"]
+            key = (observation["year"], observation["month"])
+            counts[key] = counts.get(key, 0) + observation["n"]
 
     result = []
     for (year, month), count in counts.items():
@@ -458,17 +458,17 @@ def compute_calendar(lat_max, lon_min, lat_min, lon_max, species):
 @app.get("/api/stations")
 def stations(res: int, lat_max: float, lon_min: float, lat_min: float, lon_max: float,
              ranges: str = "", species: str = ""):
-    d = load_data()
-    f = make_filters(ranges=ranges, species=species)
+    database = load_data()
+    filters = make_filters(ranges=ranges, species=species)
 
     result = []
     for station_id in stations_in_box(lat_max, lon_min, lat_min, lon_max, res=res):
-        obs_list = get_obs(station_id, f)
+        obs_list = get_obs(station_id, filters)
         if len(obs_list) == 0:
             continue
 
-        lat, lon = d["coords"][station_id]
-        result.append({"id": d["numbers"][station_id], "lat": lat, "lon": lon, "count": sum(o["n"] for o in obs_list)})
+        lat, lon = database["coords"][station_id]
+        result.append({"id": database["numbers"][station_id], "lat": lat, "lon": lon, "count": sum(observation["n"] for observation in obs_list)})
     return result
 
 
@@ -529,8 +529,8 @@ def flowmap_merge(req: MergeRequest):
         raise HTTPException(status_code=400, detail="au moins deux observations")
     if len(records) > MAX_MERGE:
         raise HTTPException(status_code=400, detail=f"{MAX_MERGE} observations au maximum")
-    for r in records:
-        if r not in known:
+    for record in records:
+        if record not in known:
             raise HTTPException(status_code=404, detail="flowmap inconnu")
     if not (1 <= req.radius <= 200 and 0.2 <= req.window <= 30):
         raise HTTPException(status_code=400, detail="portée ou fenêtre hors limites")

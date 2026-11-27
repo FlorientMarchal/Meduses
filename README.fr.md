@@ -19,9 +19,13 @@ Projet LIRMM / MARBEC.
   - **Select** : afficher une flowmap (clic sur une station), toutes celles d'une période, ou une sélection au lasso ;
     modifier la sélection (ajouter ou retirer des stations). Plusieurs flowmaps sont regroupées en une seule, calculée
     par le serveur et conservée dans `flowmap/pelagia_multi/`.
-  - **Compare** : deux cartes côte à côte qui zooment et se déplacent ensemble, chacune montrant un choix enregistré.
+  - **Compare** : des lignes de deux cartes côte à côte, chacune montrant un choix enregistré. Les deux cartes d'une
+    ligne zooment et se déplacent ensemble ; jusqu'à trois lignes, indépendantes les unes des autres (ajout et
+    suppression d'une ligne).
 - **Choix enregistrés** : nommés d'après leur mois et leur année et toujours triés par date, chacun avec la liste de
   ses observations (on peut en retirer). Stockés dans le navigateur (`localStorage`) et liés à l'espèce.
+- **Annuler / rétablir** (boutons flèches ou Ctrl + Z / Ctrl + Maj + Z) : revient en arrière dans les choix et dans la
+  sélection affichée.
 - **Export PNG et SVG** de la carte telle qu'affichée, légende comprise, y compris pour les cartes comparées, avec une
   ligne de titre optionnelle (période, espèce, nombre de flowmaps, date).
 - **Mode sombre**.

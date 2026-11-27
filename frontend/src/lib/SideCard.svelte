@@ -1,13 +1,11 @@
 <script>
-  let { side, centered = false, source = $bindable(), choices = [], notice = '', onshow } = $props()
-
-  const where = $derived(side === 'A' ? 'left' : 'right')
+  let { side, onRight = false, centered = false, source = $bindable(), choices = [], notice = '', onshow } = $props()
 </script>
 
-<div class="card" class:right={side === 'B'} class:centered role="group" aria-label="Selection of the {where} map"
+<div class="card" class:right={onRight} class:centered role="group" aria-label="Selection of map {side}"
   onpointerdown={e => e.stopPropagation()} onwheel={e => e.stopPropagation()}>
   <label class="row">
-    <select aria-label="Selection of the {where} map" disabled={choices.length === 0} bind:value={source} onchange={() => setTimeout(() => { if (source !== 'period') onshow() }, 0)}>
+    <select aria-label="Selection of map {side}" disabled={choices.length === 0} bind:value={source} onchange={() => setTimeout(() => { if (source !== 'period') onshow() }, 0)}>
       <option value="period" disabled>Choose a selection…</option>
       {#each choices as c, i}<option value={`c${i}`}>{c.name} · {c.period} · {c.count}</option>{/each}
     </select>
@@ -31,8 +29,7 @@
     color: var(--text);
     font-size: 0.95rem;
   }
-  .card.centered { top: 50%; left: 25%; transform: translate(-50%, -50%); }
-  .card.centered.right { left: 75%; right: auto; }
+  .card.centered { top: 50%; left: 50%; right: auto; transform: translate(-50%, -50%); }
   .card.right {
     left: auto;
     right: 10px;

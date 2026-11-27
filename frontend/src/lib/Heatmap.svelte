@@ -26,12 +26,12 @@
 
   let request = 0
 
-  async function load(v, sp) {
+  async function load(currentView, speciesName) {
     request++
     const myRequest = request
-    let url = `${API}/calendar?species=${sp}`
-    if (v) {
-      for (const [key, value] of Object.entries(v)) {
+    let url = `${API}/calendar?species=${speciesName}`
+    if (currentView) {
+      for (const [key, value] of Object.entries(currentView)) {
         url += `&${key}=${value}`
       }
     }
@@ -40,18 +40,18 @@
     if (myRequest !== request) {
       return
     }
-    const c = {}
-    const yc = {}
-    for (const d of data) {
-      c[`${d.year}-${d.month}`] = d.count
-      yc[d.year] = (yc[d.year] || 0) + d.count
+    const monthCounts = {}
+    const yearTotals = {}
+    for (const row of data) {
+      monthCounts[`${row.year}-${row.month}`] = row.count
+      yearTotals[row.year] = (yearTotals[row.year] || 0) + row.count
     }
 
-    monthMax = d3.max(data, d => d.count) || 1
-    yearMax = d3.max(Object.values(yc)) || 1
+    monthMax = d3.max(data, row => row.count) || 1
+    yearMax = d3.max(Object.values(yearTotals)) || 1
 
-    counts = c
-    yearCounts = yc
+    counts = monthCounts
+    yearCounts = yearTotals
     loaded = true
   }
 
@@ -59,25 +59,25 @@
     load(view, species)
   })
 
-  function cellColor(year, m) {
-    const n = counts[`${year}-${m}`]
-    return n ? monthColor(n) : 'var(--nodata)'
+  function cellColor(year, month) {
+    const count = counts[`${year}-${month}`]
+    return count ? monthColor(count) : 'var(--nodata)'
   }
 
   function yearCellColor(year) {
-    const n = yearCounts[year]
-    return n ? yearColor(n) : 'var(--nodata)'
+    const count = yearCounts[year]
+    return count ? yearColor(count) : 'var(--nodata)'
   }
 
   let anchorYear = $state(null)
   let anchorMonth = $state(null)
   let dragRect = $state(null)
 
-  function makeRectangle(year, m) {
+  function makeRectangle(year, month) {
     let m1 = 1
     let m2 = 12
     if (anchorMonth !== 0) {
-      const end = m === 0 ? 12 : m
+      const end = month === 0 ? 12 : month
       m1 = Math.min(anchorMonth, end)
       m2 = Math.max(anchorMonth, end)
     }
@@ -87,8 +87,8 @@
     }
   }
 
-  function isSameRectangle(a, b) {
-    return a.y1 === b.y1 && a.y2 === b.y2 && a.m1 === b.m1 && a.m2 === b.m2
+  function isSameRectangle(first, second) {
+    return first.y1 === second.y1 && first.y2 === second.y2 && first.m1 === second.m1 && first.m2 === second.m2
   }
 
   let frames = $derived.by(() => {
@@ -98,8 +98,8 @@
     return [dragRect]
   })
 
-  function isSelected(year, m) {
-    return frames.some(r => year >= r.y1 && year <= r.y2 && m >= r.m1 && m <= r.m2)
+  function isSelected(year, month) {
+    return frames.some(frame => year >= frame.y1 && year <= frame.y2 && month >= frame.m1 && month <= frame.m2)
   }
 
   let svgEl = $state()
@@ -131,9 +131,9 @@
       return
     }
     const update = () => {
-      const w = svgEl.getBoundingClientRect().width
-      if (w > LABEL_PX) {
-        unitPx = (w - LABEL_PX) / (years.length * CELL_W)
+      const width = svgEl.getBoundingClientRect().width
+      if (width > LABEL_PX) {
+        unitPx = (width - LABEL_PX) / (years.length * CELL_W)
       }
     }
     update()
@@ -143,11 +143,11 @@
   })
   let tip = $state(null)
 
-  function getTipText(year, m) {
-    if (m === 0) {
+  function getTipText(year, month) {
+    if (month === 0) {
       return `${year} : ${yearCounts[year] || 0} observations`
     }
-    return `${MONTHS[m - 1]} ${year} : ${counts[`${year}-${m}`] || 0} observations`
+    return `${MONTHS[month - 1]} ${year} : ${counts[`${year}-${month}`] || 0} observations`
   }
 
   let box = null
@@ -161,33 +161,33 @@
       measureBox()
     }
     const viewBox = svgEl.viewBox.baseVal
-    const p = {
+    const position = {
       x: (event.clientX - box.left) * viewBox.width / box.width,
       y: (event.clientY - box.top) * viewBox.height / box.height
     }
 
-    let i = Math.floor((p.x - LEFT) / CELL_W)
+    let yearIndex = Math.floor((position.x - LEFT) / CELL_W)
     if (clamp) {
-      i = Math.min(years.length - 1, Math.max(0, i))
+      yearIndex = Math.min(years.length - 1, Math.max(0, yearIndex))
     }
-    if (i < 0 || i >= years.length) {
+    if (yearIndex < 0 || yearIndex >= years.length) {
       return null
     }
 
-    let m = null
-    if (p.y >= 0 && p.y < monthsH) {
-      m = Math.floor(p.y / cellH) + 1
-    } else if (p.y >= yearRow - 1.5 && p.y < yearRow + cellH) {
-      m = 0
-    } else if (clamp && p.y >= monthsH) {
-      m = 0
+    let month = null
+    if (position.y >= 0 && position.y < monthsH) {
+      month = Math.floor(position.y / cellH) + 1
+    } else if (position.y >= yearRow - 1.5 && position.y < yearRow + cellH) {
+      month = 0
+    } else if (clamp && position.y >= monthsH) {
+      month = 0
     } else if (clamp) {
-      m = 1
+      month = 1
     }
-    if (m === null) {
+    if (month === null) {
       return null
     }
-    return { year: years[i], month: m }
+    return { year: years[yearIndex], month: month }
   }
 
   function onMouseDown(event) {
@@ -236,15 +236,15 @@
     }
   }
 
-  function startDrag(year, m) {
+  function startDrag(year, month) {
     anchorYear = year
-    anchorMonth = m
-    dragRect = makeRectangle(year, m)
+    anchorMonth = month
+    dragRect = makeRectangle(year, month)
   }
 
-  function moveDrag(year, m) {
+  function moveDrag(year, month) {
     if (anchorYear !== null) {
-      dragRect = makeRectangle(year, m)
+      dragRect = makeRectangle(year, month)
     }
   }
 
@@ -258,7 +258,7 @@
     dragRect = null
 
     const single = rect.y1 === rect.y2 && rect.m1 === rect.m2
-    const already = selections.some(r => isSameRectangle(r, rect))
+    const already = selections.some(selection => isSameRectangle(selection, rect))
 
     if (already && single && selections.length === 1) {
       onselect([])
@@ -281,14 +281,14 @@
     <text x={LEFT - 3} y={yearRow + cellH - 1} text-anchor="end">Year</text>
 
     {#each years as year, i}
-      {#each MONTHS as _, m}
+      {#each MONTHS as _, monthIndex}
         <rect
           x={LEFT + i * CELL_W}
-          y={m * cellH}
+          y={monthIndex * cellH}
           width={CELL_W - 0.5}
           height={cellH - 0.5}
-          fill={cellColor(year, m + 1)}
-          fill-opacity={frames.length === 0 || isSelected(year, m + 1) ? 1 : 0.25}
+          fill={cellColor(year, monthIndex + 1)}
+          fill-opacity={frames.length === 0 || isSelected(year, monthIndex + 1) ? 1 : 0.25}
         />
       {/each}
 
@@ -298,7 +298,7 @@
         width={CELL_W - 0.5}
         height={cellH - 0.5}
         fill={yearCellColor(year)}
-        fill-opacity={frames.length === 0 || frames.some(r => year >= r.y1 && year <= r.y2) ? 1 : 0.25}
+        fill-opacity={frames.length === 0 || frames.some(frame => year >= frame.y1 && year <= frame.y2) ? 1 : 0.25}
       />
 
       {#if year === hoverYear || (showYear(year) && (hoverYear === null || Math.abs(year - hoverYear) >= yearStep))}

@@ -1,6 +1,6 @@
 
-const esc = s => String(s ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-const num = n => Math.round(n * 100) / 100
+const esc = text => String(text ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const num = value => Math.round(value * 100) / 100
 
 export class SvgContext {
   constructor() {
@@ -9,20 +9,20 @@ export class SvgContext {
     this.strokeStyle = '#000'
     this.lineWidth = 1
     this.globalAlpha = 1
-    this.m = [1, 0, 0, 1, 0, 0]
+    this.matrix = [1, 0, 0, 1, 0, 0]
     this.arcs = []
   }
-  setTransform(a, b, c, d, e, f) { this.m = [a, b, c, d, e, f] }
+  setTransform(scaleX, skewY, skewX, scaleY, moveX, moveY) { this.matrix = [scaleX, skewY, skewX, scaleY, moveX, moveY] }
   beginPath() { this.arcs = [] }
-  arc(x, y, r) { this.arcs.push([x, y, r]) }
+  arc(x, y, radius) { this.arcs.push([x, y, radius]) }
   circles(fill) {
-    const [a, , , d, e, f] = this.m
-    for (const [x, y, r] of this.arcs) {
-      const base = `cx="${num(a * x + e)}" cy="${num(d * y + f)}" r="${num(a * r)}"`
-      const op = this.globalAlpha < 1 ? ` opacity="${this.globalAlpha}"` : ''
+    const [scaleX, , , scaleY, moveX, moveY] = this.matrix
+    for (const [x, y, radius] of this.arcs) {
+      const base = `cx="${num(scaleX * x + moveX)}" cy="${num(scaleY * y + moveY)}" r="${num(scaleX * radius)}"`
+      const opacityAttribute = this.globalAlpha < 1 ? ` opacity="${this.globalAlpha}"` : ''
       this.out.push(fill
-        ? `<circle ${base} fill="${esc(this.fillStyle)}"${op}/>`
-        : `<circle ${base} fill="none" stroke="${esc(this.strokeStyle)}" stroke-width="${num(this.lineWidth * a)}"${op}/>`)
+        ? `<circle ${base} fill="${esc(this.fillStyle)}"${opacityAttribute}/>`
+        : `<circle ${base} fill="none" stroke="${esc(this.strokeStyle)}" stroke-width="${num(this.lineWidth * scaleX)}"${opacityAttribute}/>`)
     }
   }
   fill() { this.circles(true) }
@@ -30,30 +30,33 @@ export class SvgContext {
 }
 
 function gradientStops(css) {
-  const m = /linear-gradient\((.*)\)/.exec(css)
-  if (!m) {
+  const gradientMatch = /linear-gradient\((.*)\)/.exec(css)
+  if (!gradientMatch) {
     return null
   }
   const parts = []
-  let depth = 0, cur = ''
-  for (const ch of m[1]) {
-    if (ch === '(') {
+  let depth = 0, current = ''
+  for (const character of gradientMatch[1]) {
+    if (character === '(') {
       depth++
     }
-    if (ch === ')') {
+    if (character === ')') {
       depth--
     }
-    if (ch === ',' && depth === 0) { parts.push(cur.trim()); cur = '' } else {
-      cur += ch
+    if (character === ',' && depth === 0) {
+      parts.push(current.trim())
+      current = ''
+    } else {
+      current += character
     }
   }
-  parts.push(cur.trim())
+  parts.push(current.trim())
   if (/^(to |[\d.]+deg)/.test(parts[0])) {
     parts.shift()
   }
-  return parts.map((p, i) => {
-    const mm = /^(.*?)\s+([\d.]+)%$/.exec(p)
-    return { color: mm ? mm[1] : p, at: mm ? +mm[2] : (parts.length > 1 ? 100 * i / (parts.length - 1) : 0) }
+  return parts.map((part, position) => {
+    const stopMatch = /^(.*?)\s+([\d.]+)%$/.exec(part)
+    return { color: stopMatch ? stopMatch[1] : part, at: stopMatch ? +stopMatch[2] : (parts.length > 1 ? 100 * position / (parts.length - 1) : 0) }
   })
 }
 
@@ -63,13 +66,13 @@ function legendToSvg(root, origin, defs, prefix) {
     return ''
   }
   const out = []
-  const rel = r => ({ x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height })
-  const box = rel(legends.getBoundingClientRect())
-  const cs = getComputedStyle(legends)
-  out.push(`<rect x="${num(box.x)}" y="${num(box.y)}" width="${num(box.w)}" height="${num(box.h)}" fill="${esc(cs.backgroundColor)}"/>`)
-  let gid = 0
-  const walk = el => {
-    for (const node of el.childNodes) {
+  const relativeTo = rect => ({ x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, height: rect.height })
+  const box = relativeTo(legends.getBoundingClientRect())
+  const legendStyle = getComputedStyle(legends)
+  out.push(`<rect x="${num(box.x)}" y="${num(box.y)}" width="${num(box.width)}" height="${num(box.height)}" fill="${esc(legendStyle.backgroundColor)}"/>`)
+  let gradientCount = 0
+  const walk = parent => {
+    for (const node of parent.childNodes) {
       if (node.nodeType === 3) {
         const text = node.textContent.replace(/\s+/g, ' ').trim()
         if (!text) {
@@ -77,21 +80,21 @@ function legendToSvg(root, origin, defs, prefix) {
         }
         const range = document.createRange()
         range.selectNodeContents(node)
-        const r = rel(range.getBoundingClientRect())
-        const st = getComputedStyle(node.parentElement)
-        const anchor = st.textAlign === 'right' ? 'end' : 'start'
-        const x = anchor === 'end' ? r.x + r.w : r.x
-        out.push(`<text x="${num(x)}" y="${num(r.y + r.h / 2)}" dominant-baseline="central" text-anchor="${anchor}" font-family="${esc(st.fontFamily)}" font-size="${st.fontSize}" font-weight="${st.fontWeight}" fill="${esc(st.color)}">${esc(text)}</text>`)
+        const area = relativeTo(range.getBoundingClientRect())
+        const style = getComputedStyle(node.parentElement)
+        const anchor = style.textAlign === 'right' ? 'end' : 'start'
+        const x = anchor === 'end' ? area.x + area.width : area.x
+        out.push(`<text x="${num(x)}" y="${num(area.y + area.height / 2)}" dominant-baseline="central" text-anchor="${anchor}" font-family="${esc(style.fontFamily)}" font-size="${style.fontSize}" font-weight="${style.fontWeight}" fill="${esc(style.color)}">${esc(text)}</text>`)
       } else if (node.nodeType === 1) {
-        const st = getComputedStyle(node)
-        const r = rel(node.getBoundingClientRect())
+        const style = getComputedStyle(node)
+        const area = relativeTo(node.getBoundingClientRect())
         if (node.classList.contains('bar')) {
-          const stops = gradientStops(st.backgroundImage)
-          const id = `${prefix}lg${++gid}`
+          const stops = gradientStops(style.backgroundImage)
+          const id = `${prefix}lg${++gradientCount}`
           if (stops) {
-            defs.push(`<linearGradient id="${id}" x1="0" x2="1" y1="0" y2="0">${stops.map(s => `<stop offset="${s.at}%" stop-color="${esc(s.color)}"/>`).join('')}</linearGradient>`)
+            defs.push(`<linearGradient id="${id}" x1="0" x2="1" y1="0" y2="0">${stops.map(stop => `<stop offset="${stop.at}%" stop-color="${esc(stop.color)}"/>`).join('')}</linearGradient>`)
           }
-          out.push(`<rect x="${num(r.x)}" y="${num(r.y)}" width="${num(r.w)}" height="${num(r.h)}" fill="${stops ? `url(#${id})` : esc(st.backgroundColor)}"/>`)
+          out.push(`<rect x="${num(area.x)}" y="${num(area.y)}" width="${num(area.width)}" height="${num(area.height)}" fill="${stops ? `url(#${id})` : esc(style.backgroundColor)}"/>`)
         } else {
           walk(node)
         }
@@ -102,7 +105,7 @@ function legendToSvg(root, origin, defs, prefix) {
   return out.join('')
 }
 
-const shorten = svg => svg.replace(/ d="([^"]*)"/g, (_, d) => ` d="${d.replace(/(\d+\.\d)\d+/g, '$1').replace(/\.0(?!\d)/g, '')}"`)
+const shorten = svg => svg.replace(/ d="([^"]*)"/g, (_, pathData) => ` d="${pathData.replace(/(\d+\.\d)\d+/g, '$1').replace(/\.0(?!\d)/g, '')}"`)
 
 function prefixIds(xml, prefix) {
   if (!prefix) {
@@ -112,18 +115,22 @@ function prefixIds(xml, prefix) {
 }
 
 export function buildParts(parts) {
-  const { width: W, height: H } = parts
+  const { width, height } = parts
   const prefix = parts.prefix ?? ''
-  const [k, tx, ty] = parts.matrix
+  const [mapScale, shiftX, shiftY] = parts.matrix
   const clone = parts.svgEl.cloneNode(true)
   clone.removeAttribute('style')
   clone.removeAttribute('class')
   clone.setAttribute('x', 0)
   clone.setAttribute('y', 0)
-  clone.setAttribute('width', num(W))
-  clone.setAttribute('height', num(H))
+  clone.setAttribute('width', num(width))
+  clone.setAttribute('height', num(height))
   const FLOWS = '__flows__'
-  if (parts.flowPaths) { const mark = document.createElementNS('http://www.w3.org/2000/svg', 'g'); mark.setAttribute('id', FLOWS); clone.appendChild(mark) }
+  if (parts.flowPaths) {
+    const marker = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+    marker.setAttribute('id', FLOWS)
+    clone.appendChild(marker)
+  }
   if (parts.analysisSvgEl) {
     for (const node of parts.analysisSvgEl.childNodes) {
       clone.appendChild(node.cloneNode(true))
@@ -132,20 +139,20 @@ export function buildParts(parts) {
   const defs = []
   const origin = parts.wrapperEl.getBoundingClientRect()
   const legend = legendToSvg(parts.wrapperEl, origin, defs, prefix)
-  const m = parts.mapStyle
-  let map = (`<rect width="${num(W)}" height="${num(H)}" fill="${esc(parts.sea)}"/>`
-    + `<g transform="matrix(${k} 0 0 ${k} ${num(tx)} ${num(ty)})">`
-    + `<path d="${parts.land}" fill="${esc(m.land)}" stroke="${esc(m.landStroke)}" stroke-width="${1 / k}"/>`
-    + `<path d="${parts.borders}" fill="none" stroke="${esc(m.border)}" stroke-width="${0.5 / k}" stroke-dasharray="${3 / k} ${2 / k}"/>`
+  const mapStyle = parts.mapStyle
+  let map = (`<rect width="${num(width)}" height="${num(height)}" fill="${esc(parts.sea)}"/>`
+    + `<g transform="matrix(${mapScale} 0 0 ${mapScale} ${num(shiftX)} ${num(shiftY)})">`
+    + `<path d="${parts.land}" fill="${esc(mapStyle.land)}" stroke="${esc(mapStyle.landStroke)}" stroke-width="${1 / mapScale}"/>`
+    + `<path d="${parts.borders}" fill="none" stroke="${esc(mapStyle.border)}" stroke-width="${0.5 / mapScale}" stroke-dasharray="${3 / mapScale} ${2 / mapScale}"/>`
     + `</g>`)
     + shorten(prefixIds(new XMLSerializer().serializeToString(clone).replace(/ xmlns="[^"]*"/, '').replace(/<g id="__flows__"\s*\/>|<g id="__flows__"><\/g>/, () => parts.flowPaths || ''), prefix))
     + `<g>${parts.points}</g>`
-  defs.push(`<clipPath id="${prefix}box"><rect width="${num(W)}" height="${num(H)}"/></clipPath>`)
+  defs.push(`<clipPath id="${prefix}box"><rect width="${num(width)}" height="${num(height)}"/></clipPath>`)
   map = `<g clip-path="url(#${prefix}box)">${map}</g>`
   return { defs: defs.join(''), map, legend: `<g>${legend}</g>` }
 }
 
-const open = (W, H) => `<svg xmlns="http://www.w3.org/2000/svg" width="${num(W)}" height="${num(H)}" viewBox="0 0 ${num(W)} ${num(H)}">`
+const open = (width, height) => `<svg xmlns="http://www.w3.org/2000/svg" width="${num(width)}" height="${num(height)}" viewBox="0 0 ${num(width)} ${num(height)}">`
 
 export function standalone({ width, height, defs, map, legend }) {
   return open(width, height) + (defs ? `<defs>${defs}</defs>` : '') + map + legend + '</svg>'
@@ -160,33 +167,39 @@ export function compose({ width, height, background, panes }) {
 }
 
 export function withTitle(svg, width, height, title, date) {
-  const bar = 30
+  const lines = Array.isArray(title) ? title : [title]
+  const lineHeight = 22
+  const bar = 8 + lines.length * lineHeight
   const dark = getComputedStyle(document.documentElement).getPropertyValue('--text').trim()
   const bg = getComputedStyle(document.body).backgroundColor
   const font = getComputedStyle(document.body).fontFamily
   const inner = svg.replace('<svg ', `<svg y="${bar}" `)
   const room = Math.max(10, Math.floor((width - 130) / 7.5))
-  if (title.length > room) {
-    title = title.slice(0, room - 1) + '…'
-  }
+  const texts = lines.map((line, lineNumber) => {
+    if (line.length > room) {
+      line = line.slice(0, room - 1) + '…'
+    }
+    const y = 4 + lineHeight * lineNumber + lineHeight / 2
+    return `<text x="10" y="${y}" dominant-baseline="central" font-family="${esc(font)}" font-size="14" font-weight="600" fill="${esc(dark || '#222')}">${esc(line)}</text>`
+  }).join('')
   return {
     height: height + bar,
     svg: open(width, height + bar)
       + `<rect width="${num(width)}" height="${bar}" fill="${esc(bg)}"/>`
-      + `<text x="10" y="${bar / 2}" dominant-baseline="central" font-family="${esc(font)}" font-size="14" font-weight="600" fill="${esc(dark || '#222')}">${esc(title)}</text>`
-      + `<text x="${num(width - 10)}" y="${bar / 2}" dominant-baseline="central" text-anchor="end" font-family="${esc(font)}" font-size="12" fill="${esc(dark || '#222')}" fill-opacity="0.6">${esc(date)}</text>`
+      + texts
+      + `<text x="${num(width - 10)}" y="${4 + lineHeight / 2}" dominant-baseline="central" text-anchor="end" font-family="${esc(font)}" font-size="12" fill="${esc(dark || '#222')}" fill-opacity="0.6">${esc(date)}</text>`
       + inner + '</svg>',
   }
 }
 
 function save(blob, name) {
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = name
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = name
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(link.href), 2000)
 }
 
 export function downloadSvg(svg, name) {
@@ -196,35 +209,39 @@ export function downloadSvg(svg, name) {
 const MAX_SIDE = 16000
 const MAX_PIXELS = 100e6
 
-export function downloadPng(svg, W, H, name, factor = 2) {
+export function downloadPng(svg, width, height, name, factor = 2) {
   return new Promise((resolve, reject) => {
-    factor = Math.min(factor, MAX_SIDE / W, MAX_SIDE / H, Math.sqrt(MAX_PIXELS / (W * H)))
+    factor = Math.min(factor, MAX_SIDE / width, MAX_SIDE / height, Math.sqrt(MAX_PIXELS / (width * height)))
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
-    const img = new Image()
-    img.onload = () => {
+    const image = new Image()
+    image.onload = () => {
       try {
-        const c = document.createElement('canvas')
-        c.width = Math.max(1, Math.round(W * factor))
-        c.height = Math.max(1, Math.round(H * factor))
-        const g = c.getContext('2d')
-        if (!g) {
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(width * factor))
+        canvas.height = Math.max(1, Math.round(height * factor))
+        const drawing = canvas.getContext('2d')
+        if (!drawing) {
           throw new Error('canvas unavailable')
         }
-        g.drawImage(img, 0, 0, c.width, c.height)
-        c.toBlob(b => {
-          if (!b) {
-            return reject(new Error('The image is too large to be exported as PNG: use SVG'))
+        drawing.drawImage(image, 0, 0, canvas.width, canvas.height)
+        canvas.toBlob(blob => {
+          if (!blob) {
+            reject(new Error('The image is too large to be exported as PNG: use SVG'))
+          } else {
+            save(blob, `${name}.png`)
+            resolve()
           }
-          save(b, `${name}.png`)
-          resolve()
         }, 'image/png')
-      } catch (e) {
-        reject(e)
+      } catch (error) {
+        reject(error)
       } finally {
         URL.revokeObjectURL(url)
       }
     }
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('The image could not be rendered as PNG: use SVG')) }
-    img.src = url
+    image.onerror = () => {
+      URL.revokeObjectURL(url)
+      reject(new Error('The image could not be rendered as PNG: use SVG'))
+    }
+    image.src = url
   })
 }

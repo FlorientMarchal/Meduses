@@ -18,10 +18,14 @@
   let exporting = $state(false)
   let exportTitle = $state(true)
   let exportError = $state('')
-  let exportBusy = $derived(exporting || (compare ? (paneBusy.A || paneBusy.B) : (flowBusy || mapLoading)))
+  let exportBusy = $derived(exporting || (compare ? sides.some(side => paneBusy[side]) : (flowBusy || mapLoading)))
   function exportTitleText() {
     if (compare) {
-      return ['A', 'B'].map(side => `${side}: ${applied[side]?.label ?? 'none'}`).join('   |   ')
+      const rows = []
+      for (let first = 0; first < sides.length; first += 2) {
+        rows.push(sides.slice(first, first + 2).map(side => `${side}: ${applied[side]?.label ?? 'none'}`).join('   |   '))
+      }
+      return rows
     }
     let flowmaps = ''
     if (flowAll) {
@@ -30,6 +34,22 @@
       flowmaps = flowChainSize > 1 ? `${flowChainSize} flowmaps` : '1 flowmap'
     }
     return [shownPeriod(), speciesSearch || 'All species', flowmaps].filter(Boolean).join(' · ')
+  }
+
+  function onKeyDown(event) {
+    const withModifier = event.ctrlKey || event.metaKey
+    const key = event.key.toLowerCase()
+    if (withModifier && (key === 'z' || key === 'y')) {
+      const isTyping = event.target.matches('input:not([type=range]):not([type=checkbox]), textarea, select, [contenteditable]')
+      if (!isTyping) {
+        event.preventDefault()
+        if (key === 'y' || event.shiftKey) {
+          carte.redo(!compare)
+        } else {
+          carte.undo(!compare)
+        }
+      }
+    }
   }
 
   function pageBackground() {
@@ -44,12 +64,12 @@
 
   function exportPanes() {
     const stage = document.querySelector('.stage').getBoundingClientRect()
-    const panes = paneRefs.map((pane, k) => {
-      const r = pane.exportMap(`p${k}-`)
+    const panes = sides.map((side, position) => {
+      const mapParts = paneRefs[side].exportMap(`p${position}-`)
       return {
-        ...r,
-        x: r.rect.left - stage.left,
-        y: r.rect.top - stage.top,
+        ...mapParts,
+        x: mapParts.rect.left - stage.left,
+        y: mapParts.rect.top - stage.top,
       }
     })
     const svg = compose({
@@ -72,10 +92,10 @@
       if (compare) {
         ({ svg, width, height } = exportPanes())
       } else {
-        const r = carte.exportMap()
-        svg = standalone(r)
-        width = r.width
-        height = r.height
+        const mapParts = carte.exportMap()
+        svg = standalone(mapParts)
+        width = mapParts.width
+        height = mapParts.height
       }
 
       const today = new Date().toISOString().slice(0, 10)
@@ -91,9 +111,9 @@
       } else {
         await downloadPng(svg, width, height, name, 2)
       }
-    } catch (e) {
-      console.error(e)
-      exportError = e?.message || 'The export failed'
+    } catch (error) {
+      console.error(error)
+      exportError = error?.message || 'The export failed'
     } finally {
       exporting = false
     }
@@ -133,6 +153,8 @@
   let flowBusy = $state(false)
   let flowAllCount = $state(0)
   let flowNotice = $state('')
+  let canUndo = $state(false)
+  let canRedo = $state(false)
   let mapLoading = $state(false)
   let mapBlocked = $state(false)
   let editing = $state(false)
@@ -141,14 +163,18 @@
   let openChoices = $state({})
   let lastChoiceCount = -1
   $effect(() => {
-    const n = choiceList.length
-    if (n !== lastChoiceCount) { if (lastChoiceCount !== -1) {
-      openChoices = {};
-    } lastChoiceCount = n }
+    const choiceCount = choiceList.length
+    if (choiceCount !== lastChoiceCount) {
+      if (lastChoiceCount !== -1) {
+        openChoices = {}
+      }
+      lastChoiceCount = choiceCount
+    }
   })
-  const choiceEntries = i => {
+  const choiceEntries = choiceIndex => {
     choiceList
-    return (carte?.getChoiceEntries(i) ?? []).slice().sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')))
+    const entries = carte?.getChoiceEntries(choiceIndex) ?? []
+    return entries.slice().sort((first, second) => String(first.date ?? '').localeCompare(String(second.date ?? '')))
   }
   let activeChoice = $state(-1)
   let flowChainSize = $derived(flowList.length)
@@ -156,9 +182,9 @@
 
   let speciesList = $state([])
   let speciesSearch = $state('')
-  let periodChosen = $derived(selections.length > 0 || flowChainSize > 0 || flowAll || choiceList.length > 0 || compare)
+  let periodChosen = $derived(selections.length > 0 || flowChainSize > 0 || flowAll || choiceList.length > 0 || compare || canUndo)
   let unlocked = $derived(species !== '' && periodChosen)
-  let species = $derived(speciesList.find(s => s.name === speciesSearch)?.id ?? '')
+  let species = $derived(speciesList.find(item => item.name === speciesSearch)?.id ?? '')
   $effect(() => {
     const chosen = species
     if (!chosen || !carte) {
@@ -171,11 +197,11 @@
   let filteredSpecies = $derived(
     speciesSearch === ''
       ? speciesList
-      : speciesList.filter(s => s.name.toLowerCase().includes(speciesSearch.toLowerCase()))
+      : speciesList.filter(item => item.name.toLowerCase().includes(speciesSearch.toLowerCase()))
   )
 
-  function selectSpecies(s) {
-    speciesSearch = s.name
+  function selectSpecies(chosenSpecies) {
+    speciesSearch = chosenSpecies.name
     showSpeciesDropdown = false
   }
 
@@ -191,14 +217,35 @@
 
   let compare = $state(false)
   let lassoMode = $state(false)
-  let paneSource = $state({ A: 'period', B: 'period' })
-  let applied = $state({ A: null, B: null })
-  let paneBusy = $state({ A: false, B: false })
-  let paneNotice = $state({ A: '', B: '' })
-  let paneRefs = $state([])
-  const rangesOf = list => list.map(r => `${r.y1}-${r.y2}:${r.m1}-${r.m2}`).join(',')
-  let syncA = $state(null)
-  let syncB = $state(null)
+  const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F']
+  const forEachLetter = value => Object.fromEntries(LETTERS.map(letter => [letter, value]))
+  let sides = $state(['A', 'B'])
+  let paneSource = $state(forEachLetter('period'))
+  let applied = $state(forEachLetter(null))
+  let paneBusy = $state(forEachLetter(false))
+  let paneNotice = $state(forEachLetter(''))
+  let paneRefs = $state({})
+  const rangesOf = list => list.map(range => `${range.y1}-${range.y2}:${range.m1}-${range.m2}`).join(',')
+  let rowZoom = $state({})
+
+  function addRow() {
+    const free = LETTERS.filter(letter => !sides.includes(letter))
+    if (free.length >= 2) {
+      sides = [...sides, free[0], free[1]]
+    }
+  }
+
+  function removeRow(firstSide) {
+    const index = sides.indexOf(firstSide)
+    const rowSides = sides.slice(index, index + 2)
+    sides = sides.filter(side => !rowSides.includes(side))
+    delete rowZoom[firstSide]
+    for (const side of rowSides) {
+      paneSource[side] = 'period'
+      applied[side] = null
+      paneNotice[side] = ''
+    }
+  }
   let view = $state(null)
 
   let leftEl
@@ -280,14 +327,23 @@
     carte.resetView()
   }
 
-  const choiceText = i => choiceList[i] ? `${choiceList[i].name} · ${choiceList[i].period} · ${choiceList[i].count}` : ''
+  const choiceText = choiceIndex => {
+    const choice = choiceList[choiceIndex]
+    if (!choice) {
+      return ''
+    }
+    return `${choice.name} · ${choice.period} · ${choice.count}`
+  }
 
   function showSide(side) {
     paneNotice[side] = ''
-    const i = +paneSource[side].slice(1)
-    const entries = carte.getChoiceEntries(i)
-    if (!entries || entries.length === 0) { paneNotice[side] = 'This choice has no flowmap'; return }
-    applied[side] = { source: { entries }, label: choiceText(i) }
+    const choiceIndex = +paneSource[side].slice(1)
+    const entries = carte.getChoiceEntries(choiceIndex)
+    if (!entries || entries.length === 0) {
+      paneNotice[side] = 'This choice has no flowmap'
+      return
+    }
+    applied[side] = { source: { entries }, label: choiceText(choiceIndex) }
   }
 
   $effect(() => {
@@ -295,37 +351,37 @@
       return
     }
     untrack(() => {
-      paneSource = { A: 'period', B: 'period' }
-      applied = { A: null, B: null }
-      paneNotice = { A: '', B: '' }
-      syncA = null
-      syncB = null
+      sides = ['A', 'B']
+      paneSource = forEachLetter('period')
+      applied = forEachLetter(null)
+      paneNotice = forEachLetter('')
+      rowZoom = {}
     })
   })
 
   $effect(() => {
-    const n = choiceList.length
+    const choiceCount = choiceList.length
     untrack(() => {
-      for (const side of ['A', 'B']) {
-        if (paneSource[side].startsWith('c') && +paneSource[side].slice(1) >= n) {
+      for (const side of LETTERS) {
+        if (paneSource[side].startsWith('c') && +paneSource[side].slice(1) >= choiceCount) {
           paneSource[side] = 'period'
         }
       }
     })
   })
 
-  function selectionLabel(r) {
-    let years = `${r.y1} – ${r.y2}`
-    if (r.y1 === r.y2) {
-      years = `${r.y1}`
+  function selectionLabel(range) {
+    let years = `${range.y1} – ${range.y2}`
+    if (range.y1 === range.y2) {
+      years = `${range.y1}`
     }
-    if (r.m1 === 1 && r.m2 === 12) {
+    if (range.m1 === 1 && range.m2 === 12) {
       return years
     }
-    if (r.m1 === r.m2) {
-      return `${MONTHS[r.m1 - 1]} ${years}`
+    if (range.m1 === range.m2) {
+      return `${MONTHS[range.m1 - 1]} ${years}`
     }
-    return `${MONTHS[r.m1 - 1]} – ${MONTHS[r.m2 - 1]} ${years}`
+    return `${MONTHS[range.m1 - 1]} – ${MONTHS[range.m2 - 1]} ${years}`
   }
 
   function shownPeriod() {
@@ -343,6 +399,8 @@
   }
 
 </script>
+
+<svelte:window onkeydown={onKeyDown} />
 
 <div class="page">
   <header>
@@ -407,7 +465,7 @@
         <label class="switch"><input type="checkbox" bind:checked={showCrossHeat} aria-label="View: flowmap or crossings heatmap" /><span class="track"></span></label>
         <span class:on={showCrossHeat}>Heatmap</span></div>
       </div>
-      <div class="toggle-row" title="Show the points of all the observations of the selection, and their neighbors (in orange)">
+      <div class="toggle-row" title="Show the points of all the observations of the selection, and their neighbors (in green)">
         <span class="toggle-label">Observations</span>
         <div class="toggle-line"><span class:on={showFlowNeighbors}>Show</span>
         <label class="switch"><input type="checkbox" bind:checked={() => !showFlowNeighbors, v => showFlowNeighbors = !v} aria-label="Observations: show or hide" /><span class="track"></span></label>
@@ -439,12 +497,22 @@
       <button type="button" role="tab" aria-selected={!compare} class:on={!compare} onclick={() => setCompare(false)}
         title="Pick flowmaps: one, a whole month or a lasso selection">Select</button>
       <button type="button" role="tab" aria-selected={compare} class:on={compare} onclick={() => setCompare(true)}
-        title="Compare two saved selections side by side">Compare</button>
+        title="Compare saved selections side by side">Compare</button>
     </div>
     <div class="flow-card">
        <fieldset class="rest">
         <section class="fsec">
-          <h3>Selection</h3>
+          <div class="section-head">
+            <h3>Selection</h3>
+            <div class="history">
+              <button type="button" disabled={!canUndo} title="Undo (Ctrl + Z)" aria-label="Undo" onclick={() => carte.undo(!compare)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+              </button>
+              <button type="button" disabled={!canRedo} title="Redo (Ctrl + Shift + Z)" aria-label="Redo" onclick={() => carte.redo(!compare)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
+              </button>
+            </div>
+          </div>
           {#if flowChainSize === 0 && !flowAll}
             <div class="flow-step"><span>{showFlowNeighbors ? `Click a station on the map` : 'Set Observations to Show, then click a station'}, or use the lasso to pick several.</span></div>
             <div class="tools-row">
@@ -499,24 +567,24 @@
             <div class="choices-empty">No saved choice yet. Pick stations on the map, then press “Save as a choice”.</div>
           {:else}
             <ul class="choice-cards">
-              {#each choiceList as c, i}
-                <li class="choice-card" class:active={activeChoice === i}>
+              {#each choiceList as choice, index}
+                <li class="choice-card" class:active={activeChoice === index}>
                   <div class="choice-top">
-                    <button type="button" class="choice-main" title="Show this choice on the map" onclick={() => carte.showChoice(i)}>
-                      <span class="choice-name">{c.name}</span>
-                      <span class="choice-meta">{c.period} · {c.count} obs</span>
+                    <button type="button" class="choice-main" title="Show this choice on the map" onclick={() => carte.showChoice(index)}>
+                      <span class="choice-name">{choice.name}</span>
+                      <span class="choice-meta">{choice.period} · {choice.count} obs</span>
                     </button>
-                    <button type="button" class="choice-del" title="Delete this choice" aria-label="Delete {c.name}" onclick={() => carte.removeChoice(i)}>×</button>
+                    <button type="button" class="choice-del" title="Delete this choice" aria-label="Delete {choice.name}" onclick={() => carte.removeChoice(index)}>×</button>
                   </div>
-                  <button type="button" class="choice-toggle" aria-expanded={!!openChoices[i]} onclick={() => openChoices[i] = !openChoices[i]}>
-                    {openChoices[i] ? '▾ Hide these observations' : '▸ See these observations'}
+                  <button type="button" class="choice-toggle" aria-expanded={!!openChoices[index]} onclick={() => openChoices[index] = !openChoices[index]}>
+                    {openChoices[index] ? '▾ Hide these observations' : '▸ See these observations'}
                   </button>
-                  {#if openChoices[i]}
+                  {#if openChoices[index]}
                     <ul class="choice-obs">
-                      {#each choiceEntries(i) as e}
+                      {#each choiceEntries(index) as entry}
                         <li>
-                          <span class="obs-date">{e.date ?? 'No date'}</span><span class="obs-species">{e.species}</span>
-                          <button type="button" class="obs-del" title="Remove this obs from {c.name}" aria-label="Remove obs {e.date ?? ''} from {c.name}" onclick={() => carte.removeChoiceEntry(i, e.record)}>×</button>
+                          <span class="obs-date">{entry.date ?? 'No date'}</span><span class="obs-species">{entry.species}</span>
+                          <button type="button" class="obs-del" title="Remove this obs from {choice.name}" aria-label="Remove obs {entry.date ?? ''} from {choice.name}" onclick={() => carte.removeChoiceEntry(index, entry.record)}>×</button>
                         </li>
                       {/each}
                     </ul>
@@ -549,23 +617,28 @@
   <main class="map-area" class:locked={!unlocked} inert={!unlocked} bind:this={mapEl}>
     {#if compare}
       <div class="stage">
-        {#each ['A', 'B'] as side, k (side)}
+        {#each sides as side, position (side)}
+          {@const isLeft = position % 2 === 0}
+          {@const rowFirstSide = sides[position - (position % 2)]}
           <div class="pane" class:waiting={paneSource[side] === 'period'}>
-            <Carte bind:this={paneRefs[k]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide={k === 0 ? 'left' : 'right'}
+            <Carte bind:this={paneRefs[side]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide={isLeft ? 'left' : 'right'}
               readonly {species} {ranges} bind:loading={paneBusy[side]}
               {showCrossHeat} {showFlowNeighbors} {flowRadius} {flowWindow}
-              syncTransform={k === 0 ? syncB : syncA} onzoomed={t => { if (k === 0) syncA = t; else syncB = t }} />
+              syncTransform={rowZoom[rowFirstSide] ?? null} onzoomed={transform => { rowZoom[rowFirstSide] = transform }} />
+            <SideCard {side} onRight={!isLeft} centered={paneSource[side] === 'period'} bind:source={paneSource[side]} choices={choiceList}
+              notice={paneNotice[side]} onshow={() => showSide(side)} />
+            {#if sides.length > 2 && isLeft}
+              <button type="button" class="remove-row" title="Remove this row of two maps" onclick={() => removeRow(side)}>× Remove row</button>
+            {/if}
           </div>
         {/each}
-        {#each ['A', 'B'] as side (side)}
-          <SideCard {side} centered={paneSource[side] === 'period'} bind:source={paneSource[side]} choices={choiceList}
-            notice={paneNotice[side]} onshow={() => showSide(side)} />
-        {/each}
+        <button type="button" class="add-pane" disabled={sides.length + 2 > LETTERS.length} onclick={addRow}
+          title="Add a new row of two maps, independent of the others">+ Add a row</button>
       </div>
     {/if}
     <div class="pane" class:gone={compare}>
     <Carte {dark} bind:lassoMode bind:this={carte} bind:view bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowAllCount
-      bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:blocked={mapBlocked} bind:editing bind:choiceModified bind:flowNotice
+      bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:blocked={mapBlocked} bind:editing bind:choiceModified bind:flowNotice bind:canUndo bind:canRedo
       {species} {showFlowNeighbors} {showCrossHeat} {flowRadius} {flowWindow} {ranges} selectionLabels={selections.map(selectionLabel)} />
     </div>
   </main>
@@ -695,6 +768,36 @@
   }
   .heatmap-toggle:hover { background: rgba(128, 128, 128, 0.6); }
   .heatmap-toggle svg { width: 12px; height: 12px; transition: transform 0.45s cubic-bezier(0.4, 0, 0.2, 1); }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .history {
+    display: flex;
+    gap: 0.3rem;
+  }
+  .flow-card .history button {
+    width: 32px;
+    height: 28px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .history svg {
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .flow-card .history button:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
   .period {
     margin-top: 0.6rem;
     font-size: 0.85rem;
@@ -797,8 +900,13 @@
   button.clear {
     margin-bottom: 0.5rem;
   }
-  .stage { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; height: 100%; }
-  .stage :global(.map-wrapper) { contain: none; }
+  .stage { position: relative; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); gap: 6px; width: 100%; height: 100%; }
+  .remove-row { position: absolute; top: 10px; right: 10px; z-index: 10; width: auto; margin: 0; padding: 0.45rem 0.9rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
+  .remove-row:hover { border-color: #ff7f66; }
+  .add-pane { position: absolute; bottom: 10px; width: auto; margin: 0; left: 50%; transform: translateX(-50%); z-index: 10; padding: 0.45rem 1rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
+  .add-pane:hover:not(:disabled) { border-color: #ff7f66; }
+  .add-pane:disabled { opacity: 0.5; cursor: default; }
+  .stage :global(.map-wrapper) { contain: none; min-height: 0; }
   .pane.waiting { opacity: 0.4; filter: grayscale(1); }
   .pane { width: 100%; height: 100%; min-width: 0; min-height: 0; position: relative; }
   .pane.gone { display: none; }

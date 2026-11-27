@@ -11,8 +11,9 @@
   import { loadChoices, saveChoices, loadChoicesSpecies, saveChoicesSpecies, choiceName, sortChoices } from './carte/choices.js'
   import { alignStart, scaleMerged } from './carte/flowAlign.js'
   import { findCrossings } from './carte/crossings.js'
-    import { drawCrossHeat } from './carte/density.js'
-    import worldTopo from 'world-atlas/countries-10m.json'
+  import { drawCrossHeat } from './carte/density.js'
+  import { createHistory, rememberStep as rememberInHistory, goBack, goForward, forgetSteps } from './carte/history.js'
+  import worldTopo from 'world-atlas/countries-10m.json'
   import coastUrl from '../assets/med-coast.json?url'
   import {
     MAP, setDark, FADED_POINT, POINT_STROKE, REF_STROKE, FLOWMAP_STROKE,
@@ -56,11 +57,88 @@
     editing = $bindable(false),
     choiceModified = $bindable(false),
     flowNotice = $bindable(''),
+    canUndo = $bindable(false),
+    canRedo = $bindable(false),
   } = $props()
 
-  export function exitFlowmap() { clearFlowmap() }
-  export function removeOne(record) { removeFlowmap(record) }
-  export function saveChoice(overwrite = false) { storeChoice(overwrite) }
+  const stepHistory = createHistory()
+  let restoringStep = false
+
+  function takeSnapshot() {
+    const shownEntries = flowChain.map(entry => ({
+      record: entry.record, id: entry.id, date: entry.date, species: entry.species, anchor: entry.anchor, offset: entry.offset,
+    }))
+    return {
+      choices: JSON.parse(JSON.stringify(choices)),
+      activeChoice: activeChoice,
+      entries: shownEntries,
+      all: flowAll,
+      kind: flowAllKind,
+      modified: choiceModified,
+    }
+  }
+
+  function updateUndoButtons() {
+    canUndo = stepHistory.undoSteps.length > 0
+    canRedo = stepHistory.redoSteps.length > 0
+  }
+
+  function rememberStep() {
+    if (!restoringStep) {
+      rememberInHistory(stepHistory, takeSnapshot())
+      updateUndoButtons()
+    }
+  }
+
+  function restoreSnapshot(snapshot, withSelection) {
+    restoringStep = true
+    choices = JSON.parse(JSON.stringify(snapshot.choices))
+    syncChoices()
+    saveChoices(choices)
+    if (withSelection) {
+      if (snapshot.entries.length === 0) {
+        clearFlowmap()
+      } else {
+        showEntries(snapshot.entries, snapshot.all, snapshot.kind, snapshot.activeChoice, snapshot.modified)
+      }
+    } else {
+      activeChoice = snapshot.activeChoice
+    }
+    restoringStep = false
+  }
+
+  export function undo(withSelection = true) {
+    const previous = goBack(stepHistory, takeSnapshot())
+    if (previous !== null) {
+      restoreSnapshot(previous, withSelection)
+    }
+    updateUndoButtons()
+  }
+
+  export function redo(withSelection = true) {
+    const next = goForward(stepHistory, takeSnapshot())
+    if (next !== null) {
+      restoreSnapshot(next, withSelection)
+    }
+    updateUndoButtons()
+  }
+
+  export function exitFlowmap() {
+    if (flowChain.length > 0) {
+      rememberStep()
+    }
+    clearFlowmap()
+  }
+  export function removeOne(record) {
+    rememberStep()
+    removeFlowmap(record)
+  }
+  export function saveChoice(overwrite = false) {
+    if (flowChain.length > 0) {
+      rememberStep()
+    }
+    storeChoice(overwrite)
+  }
   export function toggleEdit() {
     if (flowChain.length === 0) {
       return
@@ -69,14 +147,21 @@
     flowMenu = null
     drawPoints()
   }
-  export function showChoice(i) { displayChoice(i) }
-  export function removeChoice(i) { deleteChoice(i) }
+  export function showChoice(i) {
+    rememberStep()
+    displayChoice(i)
+  }
+  export function removeChoice(i) {
+    rememberStep()
+    deleteChoice(i)
+  }
   export function removeChoiceEntry(i, record) {
     const c = choices[i]
     if (!c) {
       return
     }
-    c.entries = c.entries.filter(e => e.record !== record)
+    rememberStep()
+    c.entries = c.entries.filter(entry => entry.record !== record)
     if (c.entries.length === 0) { deleteChoice(i); return }
     const active = choices[activeChoice]
     sortChoices(choices)
@@ -87,7 +172,14 @@
       displayChoice(activeChoice)
     }
   }
-  export function clearChoices() { choices = []; syncChoices(); activeChoice = -1; saveChoices(choices) }
+  export function clearChoices() {
+    choices = []
+    syncChoices()
+    activeChoice = -1
+    saveChoices(choices)
+    forgetSteps(stepHistory)
+    updateUndoButtons()
+  }
   export function applySpecies(id) {
     const before = loadChoicesSpecies()
     if (choices.length > 0 && before && before !== id) {
@@ -98,7 +190,7 @@
     }
   }
   export function showAll() { showAllFlowmaps() }
-  export function getChoiceEntries(i) { return choices[i] ? choices[i].entries.map(e => ({ ...e })) : null }
+  export function getChoiceEntries(i) { return choices[i] ? choices[i].entries.map(entry => ({ ...entry })) : null }
   export function exportMap(prefix = '') {
     const rect = svgEl.getBoundingClientRect()
     const sc = new SvgContext()
@@ -145,7 +237,7 @@
     const url = `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${species}`
     let promise = candidateCache.get(url)
     if (!promise) {
-      promise = fetch(url).then(r => r.json())
+      promise = fetch(url).then(response => response.json())
       promise.catch(() => candidateCache.delete(url))
       candidateCache.set(url, promise)
       if (candidateCache.size > 3000) {
@@ -226,7 +318,7 @@
     allListSpecies = species
   }
 
-  const hasFlowmap = c => (flowByStationAll.get(c.id) ?? []).some(f => f.date && (c.dates ?? []).includes(f.date))
+  const hasFlowmap = candidate => (flowByStationAll.get(candidate.id) ?? []).some(flow => flow.date && (candidate.dates ?? []).includes(flow.date))
 
   async function loadFlowListNow() {
     await ensureAllList()
@@ -240,10 +332,10 @@
       }
       flowByStation.get(f.id).push(f)
     }
-    const stillThere = [...flowByStation.values()].some(list => list.some(f => f.record === flowRecord))
+    const stillThere = [...flowByStation.values()].some(list => list.some(flow => flow.record === flowRecord))
     if (activeChoice < 0 && !readonly) {
       if (flowAll && flowAllKind === 'month') {
-        showAllFlowmaps()
+        showAllFlowmaps(undefined, 'month', false)
       } else if (flowAll || !stillThere) {
         clearFlowmap()
       }
@@ -252,9 +344,12 @@
     drawPoints()
   }
 
-  async function showAllFlowmaps(items = [...flowByStation.values()].flat(), kind = 'month') {
+  async function showAllFlowmaps(items = [...flowByStation.values()].flat(), kind = 'month', userAction = true) {
     if (items.length === 0 || items.length > MAX_ALL_FLOWMAPS) {
       return
+    }
+    if (userAction) {
+      rememberStep()
     }
     flowMenu = null
     const hadDisplay = flowChain.length > 0
@@ -325,7 +420,7 @@
         }
       }
     }
-    const drawnAt = new Map(drawn.map(p => [p.d.id, p]))
+    const drawnAt = new Map(drawn.map(drawnPoint => [drawnPoint.d.id, drawnPoint]))
     for (const [id, list] of clickable) {
       const [px, py] = projection([list[0].lon, list[0].lat])
       let distance = Math.hypot(transform.x + px * transform.k - mx, transform.y + py * transform.k - my)
@@ -350,8 +445,8 @@
 
   async function addFlowmaps(items) {
     const token = chainToken
-    const have = new Set(flowChain.map(e => e.record))
-    const fresh = items.filter(i => !have.has(i.record))
+    const have = new Set(flowChain.map(entry => entry.record))
+    const fresh = items.filter(item => !have.has(item.record))
     if (fresh.length === 0) {
       return
     }
@@ -359,7 +454,8 @@
       flowNotice = `Too many flowmaps (max ${MAX_ALL_FLOWMAPS})`
       return
     }
-    const graphs = await Promise.all(fresh.map(i => getGraph(i.record)))
+    rememberStep()
+    const graphs = await Promise.all(fresh.map(item => getGraph(item.record)))
     if (token !== chainToken) {
       return
     }
@@ -371,7 +467,8 @@
   }
 
   function removeFromSelection(records) {
-    flowChain = flowChain.filter(e => !records.includes(e.record))
+    rememberStep()
+    flowChain = flowChain.filter(entry => !records.includes(entry.record))
     if (flowChain.length === 0) {
       clearFlowmap()
       return
@@ -390,9 +487,9 @@
       if (items.length === 0) {
         return
       }
-      const inSelection = i => flowChain.some(e => e.record === i.record)
+      const inSelection = item => flowChain.some(entry => entry.record === item.record)
       if (items.every(inSelection)) {
-        removeFromSelection(items.map(i => i.record))
+        removeFromSelection(items.map(item => item.record))
       } else if (items.length === 1) {
         chooseFlowmap(items[0])
       } else {
@@ -402,9 +499,9 @@
       return
     }
     if (flowAll && flowAllKind === 'lasso') {
-      const selected = items.filter(i => flowChain.some(e => e.record === i.record))
+      const selected = items.filter(item => flowChain.some(entry => entry.record === item.record))
       if (selected.length > 0) {
-        removeFromSelection(selected.map(i => i.record))
+        removeFromSelection(selected.map(item => item.record))
         return
       }
       if (items.length === 0) {
@@ -412,7 +509,7 @@
       }
     }
     if (items.length === 0) {
-      clearFlowmap()
+      exitFlowmap()
     } else if (items.length === 1) {
       chooseFlowmap(items[0])
     } else {
@@ -435,10 +532,11 @@
   }
 
   function chooseFlowmap(item) {
+    rememberStep()
     flowMenu = null
     hoveredStation = null
     if (editing) {
-      if (flowChain.some(e => e.record === item.record)) {
+      if (flowChain.some(entry => entry.record === item.record)) {
         removeFromSelection([item.record])
       } else {
         const match = showFlowNeighbors ? matchFor(item) : null
@@ -452,7 +550,7 @@
     }
     const match = flowChain.length > 0 ? matchFor(item) : null
     if (match) {
-      if (flowChain.some(e => e.record === item.record)) {
+      if (flowChain.some(entry => entry.record === item.record)) {
         return
       }
       pushFlowmap(item, match.parentOffset + match.time, chainToken)
@@ -467,7 +565,7 @@
   }
 
   function chainChanged() {
-    chainStations = new Set(flowChain.map(e => e.id))
+    chainStations = new Set(flowChain.map(entry => entry.id))
     flowRecord = flowChain[flowChain.length - 1].record
     syncChainList()
     updateModified()
@@ -477,7 +575,7 @@
   }
 
   function syncChainList() {
-    flowList = flowChain.map(e => ({ record: e.record, date: e.date, species: e.species }))
+    flowList = flowChain.map(entry => ({ record: entry.record, date: entry.date, species: entry.species }))
   }
 
   let pending = $state(0)
@@ -523,11 +621,11 @@
     if (promise) {
       graphCache.delete(cacheKey)
     } else {
-      promise = fetch(`${API}/flowmap/${record}`).then(r => {
-        if (!r.ok) {
-          throw new Error(`flowmap ${record}: ${r.status}`)
+      promise = fetch(`${API}/flowmap/${record}`).then(response => {
+        if (!response.ok) {
+          throw new Error(`flowmap ${record}: ${response.status}`)
         }
-        return r.json()
+        return response.json()
       })
       promise.catch(() => graphCache.delete(cacheKey))
       pending++; dataLoads++
@@ -544,7 +642,7 @@
   sortChoices(choices)
 
   function syncChoices() {
-    choiceList = choices.map((c, i) => ({ name: choiceName(c), count: c.entries.length, kind: c.all ? c.kind : 'chain', period: c.period }))
+    choiceList = choices.map(choice => ({ name: choiceName(choice), count: choice.entries.length, kind: choice.all ? choice.kind : 'chain', period: choice.period }))
   }
 
   function storeChoice(overwrite) {
@@ -552,7 +650,7 @@
       return
     }
     const period = selectionLabels.length > 0 ? selectionLabels.join(' + ') : 'All dates'
-    const entries = flowChain.map(e => ({ record: e.record, id: e.id, date: e.date, species: e.species, anchor: e.anchor, offset: e.offset }))
+    const entries = flowChain.map(entry => ({ record: entry.record, id: entry.id, date: entry.date, species: entry.species, anchor: entry.anchor, offset: entry.offset }))
     const snapshot = { entries, all: flowAll, kind: flowAllKind, period }
     if (overwrite && activeChoice >= 0 && choices[activeChoice]) {
       choices[activeChoice] = snapshot
@@ -574,14 +672,14 @@
     flowRequest++
     flowChain = []
     chainStations = new Set()
-    lastRenderSig = ''
+    lastRenderSignature = ''
     heatKey = ''
     clearFlows()
     heatG.selectAll('*').remove()
     drawPoints()
   }
 
-  async function showEntries(entries, all, kind, choice) {
+  async function showEntries(entries, all, kind, choice, modified = false) {
     chainToken++
     const token = chainToken
     flowMenu = null
@@ -591,7 +689,7 @@
     blankDisplay()
     let graphs
     try {
-      graphs = await Promise.all(entries.map(e => getGraph(e.record)))
+      graphs = await Promise.all(entries.map(entry => getGraph(entry.record)))
     } catch {
       if (token === chainToken) {
         flowBusy = false
@@ -605,7 +703,7 @@
       return
     }
     switching = false
-    flowChain = entries.map((e, k) => ({ ...e, graph: graphs[k] }))
+    flowChain = entries.map((entry, position) => ({ ...entry, graph: graphs[position] }))
     flowAll = all
     flowAllKind = kind
     flowAllCount = flowChain.length
@@ -619,7 +717,7 @@
     flowShown = true
     activeChoice = choice
     editing = false
-    choiceModified = false
+    choiceModified = modified
     loadCandidates()
     drawFlowmap()
     drawPoints()
@@ -656,7 +754,7 @@
     }
   }
 
-  const signature = list => list.map(e => e.record).sort().join(',')
+  const signature = list => list.map(entry => entry.record).sort().join(',')
   function updateModified() {
     const c = choices[activeChoice]
     choiceModified = !!c && signature(flowChain) !== signature(c.entries)
@@ -665,7 +763,7 @@
   function resetChain() {
     chainToken++
     flowRequest++
-    lastRenderSig = ''
+    lastRenderSignature = ''
     switching = false
     activeChoice = -1
     editing = false
@@ -716,7 +814,7 @@
     if (!found || !item.date) {
       return null
     }
-    const matches = found.matches.filter(m => m.dates.includes(item.date))
+    const matches = found.matches.filter(candidateMatch => candidateMatch.dates.includes(item.date))
     if (matches.length === 0) {
       return null
     }
@@ -731,7 +829,7 @@
     if (flowMenu) {
       closeFlowMenu()
     } else if (flowChain.length > 0) {
-      clearFlowmap()
+      exitFlowmap()
     }
   }
 
@@ -747,7 +845,7 @@
   }
 
   function removeFlowmap(record) {
-    const i = flowChain.findIndex(e => e.record === record)
+    const i = flowChain.findIndex(entry => entry.record === record)
     if (i < 0) {
       return
     }
@@ -756,7 +854,7 @@
       return
     }
     flowChain.splice(i, 1)
-    const base = Math.min(...flowChain.map(e => e.offset))
+    const base = Math.min(...flowChain.map(entry => entry.offset))
     if (base > 0) {
       for (const e of flowChain) {
         e.offset -= base
@@ -784,7 +882,7 @@
   const MAX_CACHED_FLOWMAPS = 1500
   const flowCache = new Map()
   let flowCacheView = ''
-  let lastRenderSig = ''
+  let lastRenderSignature = ''
   function cachedFlows(key, current) {
     const hit = flowCache.get(key)
     if (!hit) {
@@ -796,7 +894,7 @@
     if (dx === 0 && dy === 0) {
       return hit.flows
     }
-    return hit.flows.map(f => ({ ...f, points: f.points.map(p => ({ ...p, point: [p.point[0] + dx, p.point[1] + dy] })) }))
+    return hit.flows.map(flow => ({ ...flow, points: flow.points.map(p => ({ ...p, point: [p.point[0] + dx, p.point[1] + dy] })) }))
   }
   let flowTransform = d3.zoomIdentity
   let flowRequest = 0
@@ -811,7 +909,7 @@
     }
     const current = transform
     const key = showCrossHeat && flowChain.length
-      ? `${flowChain.map(e => e.record).join(',')}|${current.k}|${current.x}|${current.y}`
+      ? `${flowChain.map(entry => entry.record).join(',')}|${current.k}|${current.x}|${current.y}`
       : ''
     if (key === heatKey) {
       return
@@ -867,7 +965,7 @@
   }
 
   function withTimes(entry, flows, index) {
-    return flows.map(f => ({ ...f, t: entry.offset + f.time, t2: endTime(entry, f), e: index }))
+    return flows.map(flow => ({ ...flow, t: entry.offset + flow.time, t2: endTime(entry, flow), e: index }))
   }
 
   async function drawFlowmap(quiet = false) {
@@ -884,12 +982,12 @@
     const myRequest = ++flowRequest
     drawHeat()
     const merged = !showCrossHeat && flowChain.length > 1
-    const sig = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${merged ? `M${flowRadius}/${flowWindow}` : ''}|${flowChain.map(e => `${e.record}:${e.offset}`).join(',')}`
-    if (sig !== '' && sig === lastRenderSig && flowData.length > 0) {
+    const renderSignature = flowChain.length === 0 ? '' : `${transform.k}|${width}|${height}|${merged ? `M${flowRadius}/${flowWindow}` : ''}|${flowChain.map(entry => `${entry.record}:${entry.offset}`).join(',')}`
+    if (renderSignature !== '' && renderSignature === lastRenderSignature && flowData.length > 0) {
       flowBusy = false
       return
     }
-    lastRenderSig = ''
+    lastRenderSignature = ''
     if (flowChain.length === 0) {
       clearFlows()
       return
@@ -901,7 +999,7 @@
       flowBusy = true
       flowNotice = 'Computing the merged flowmap…'
       if (!quiet) {
-        await new Promise(r => setTimeout(r, MERGE_DELAY))
+        await new Promise(resolve => setTimeout(resolve, MERGE_DELAY))
         if (myRequest !== flowRequest) {
           return
         }
@@ -922,7 +1020,7 @@
         flowBusy = false
       }
     }
-    const maxTime = d3.max(chain, e => e.offset + (d3.max(e.graph.nodes, n => n.time) || 0)) || 1
+    const maxTime = d3.max(chain, entry => entry.offset + (d3.max(entry.graph.nodes, n => n.time) || 0)) || 1
     flowMaxTime = Math.round(maxTime)
     const viewKey = `${current.k}|${width}|${height}`
     resetFlowCacheIfViewChanged(viewKey)
@@ -952,7 +1050,7 @@
       return
     }
     if (!mergeFailed) {
-      lastRenderSig = sig
+      lastRenderSignature = renderSignature
     }
   }
 
@@ -963,11 +1061,11 @@
   let flowPaintedAt = d3.zoomIdentity
   const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0))
 
-  function applyFlowView(c) {
-    const kk = transform.k / flowTransform.k
-    const x = transform.x - flowTransform.x * kk
-    const y = transform.y - flowTransform.y * kk
-    c.setTransform(ratio * scale * kk, 0, 0, ratio * scale * kk, ratio * (offX + scale * x), ratio * (offY + scale * y))
+  function setFlowTransform(context) {
+    const zoomChange = transform.k / flowTransform.k
+    const x = transform.x - flowTransform.x * zoomChange
+    const y = transform.y - flowTransform.y * zoomChange
+    context.setTransform(ratio * scale * zoomChange, 0, 0, ratio * scale * zoomChange, ratio * (offX + scale * x), ratio * (offY + scale * y))
   }
 
   function clearFlows() {
@@ -990,33 +1088,32 @@
     const token = ++flowPaintToken
     flowPaintedAt = transform
     flowCanvasEl.style.transform = ''
-    const c = flowCtx
-    c.setTransform(1, 0, 0, 1, 0, 0)
-    c.clearRect(0, 0, flowCanvasEl.width, flowCanvasEl.height)
+    const context = flowCtx
+    context.setTransform(1, 0, 0, 1, 0, 0)
+    context.clearRect(0, 0, flowCanvasEl.width, flowCanvasEl.height)
     if (flowData.length === 0) {
       return true
     }
-    applyFlowView(c)
-    const line = d3.line().curve(d3.curveBasis).context(c)
+    setFlowTransform(context)
+    const line = d3.line().curve(d3.curveBasis).context(context)
     let sliceStart = performance.now()
-    for (let i = 0; i < flowData.length; i++) {
-      const f = flowData[i]
-      c.beginPath()
-      line(f.points.map(p => p.point))
-      const last = flowEnd(f, lastFlowMax)
-      if (last) {
-        const a = f.points[0].point
-        const z = f.points[f.points.length - 1].point
-        const g = c.createLinearGradient(a[0], a[1], z[0], z[1])
-        g.addColorStop(0, flowStroke(f, lastFlowMax))
-        g.addColorStop(1, last)
-        c.strokeStyle = g
+    for (const flow of flowData) {
+      context.beginPath()
+      line(flow.points.map(step => step.point))
+      const endColor = flowEnd(flow, lastFlowMax)
+      if (endColor) {
+        const start = flow.points[0].point
+        const end = flow.points[flow.points.length - 1].point
+        const gradient = context.createLinearGradient(start[0], start[1], end[0], end[1])
+        gradient.addColorStop(0, flowStroke(flow, lastFlowMax))
+        gradient.addColorStop(1, endColor)
+        context.strokeStyle = gradient
       } else {
-        c.strokeStyle = flowStroke(f, lastFlowMax)
+        context.strokeStyle = flowStroke(flow, lastFlowMax)
       }
-      c.lineWidth = f.weight > 0 ? f.weight : 1e-6
-      c.globalAlpha = FLOW_OPACITY
-      c.stroke()
+      context.lineWidth = flow.weight > 0 ? flow.weight : 1e-6
+      context.globalAlpha = FLOW_OPACITY
+      context.stroke()
       if (sliced && performance.now() - sliceStart > 12) {
         await nextTurn()
         if (token !== flowPaintToken) {
@@ -1025,7 +1122,7 @@
         sliceStart = performance.now()
       }
     }
-    c.globalAlpha = 1
+    context.globalAlpha = 1
     return token === flowPaintToken
   }
 
@@ -1041,18 +1138,18 @@
       return ''
     }
     const line = d3.line().curve(d3.curveBasis)
-    const kk = transform.k / flowTransform.k
-    const x = transform.x - flowTransform.x * kk
-    const y = transform.y - flowTransform.y * kk
-    const paths = flowData.map(f => `<path d="${line(f.points.map(p => p.point))}" fill="none" stroke="${flowStroke(f, lastFlowMax)}" stroke-width="${f.weight}" stroke-opacity="${FLOW_OPACITY}"/>`)
-    return `<g transform="translate(${x}, ${y}) scale(${kk})">${paths.join('')}</g>`
+    const zoomChange = transform.k / flowTransform.k
+    const x = transform.x - flowTransform.x * zoomChange
+    const y = transform.y - flowTransform.y * zoomChange
+    const paths = flowData.map(flow => `<path d="${line(flow.points.map(p => p.point))}" fill="none" stroke="${flowStroke(flow, lastFlowMax)}" stroke-width="${flow.weight}" stroke-opacity="${FLOW_OPACITY}"/>`)
+    return `<g transform="translate(${x}, ${y}) scale(${zoomChange})">${paths.join('')}</g>`
   }
 
   const endTime = (entry, f) => entry.times ? entry.offset + (entry.times.get(String(f.points[0].childId)) ?? f.time) : undefined
   const MERGE_DELAY = 400
   const mergedMemo = new Map()
   async function fetchMerged(chain, request) {
-    const records = chain.map(e => e.record)
+    const records = chain.map(entry => entry.record)
     const post = await fetch(`${API}/flowmap-merge`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, radius: flowRadius, window: flowWindow })
     })
@@ -1073,7 +1170,7 @@
         if (status.status === 'error') {
           throw new Error(status.message || 'computation failed')
         }
-        await new Promise(r => setTimeout(r, 1000))
+        await new Promise(resolve => setTimeout(resolve, 1000))
       }
       raw = await (await fetch(`${API}/flowmap-merge/${key}/graph`)).json()
       mergedMemo.set(key, raw)
@@ -1135,8 +1232,8 @@
       }
     }
     if (editing) {
-      const have = new Set(flowChain.map(e => e.record))
-      const fresh = items.filter(i => !have.has(i.record))
+      const have = new Set(flowChain.map(entry => entry.record))
+      const fresh = items.filter(item => !have.has(item.record))
       if (fresh.length === 0) {
         flowNotice = 'Nothing new inside the lasso'
       } else {
@@ -1609,7 +1706,7 @@
       return
     }
 
-    maxCount = d3.max(points, d => d.count) || 1
+    maxCount = d3.max(points, station => station.count) || 1
     const color = countColorScale(maxCount)
     points.sort((a, b) => a.count - b.count)
     drawn = points.map(d => {
@@ -1726,6 +1823,14 @@
     if (heatLayer) {
       untrack(() => loadPoints())
     }
+  })
+
+  $effect(() => {
+    species
+    untrack(() => {
+      forgetSteps(stepHistory)
+      updateUndoButtons()
+    })
   })
 </script>
 
