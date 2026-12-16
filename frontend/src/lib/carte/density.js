@@ -7,7 +7,8 @@ const HEAT_OPACITY = 0.5
 const HEAT_MARGIN = 200
 
 function addMapPositions(crossings, projection) {
-  if (!crossings.mapX) {
+  if (crossings.mapProjection !== projection) {
+    crossings.mapProjection = projection
     crossings.mapX = []
     crossings.mapY = []
     for (let number = 0; number < crossings.n; number++) {

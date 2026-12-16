@@ -1,4 +1,4 @@
-"""Simplification of a pipeline graph: Python port of ``web/js/simplify/simplifyGraph.js`` (same rules, same result).
+"""Simplification of a pipeline graph: same rules as the JavaScript version it was ported from.
 
 Light nodes are absorbed into nearby heavier nodes, so that thin and medium strands running next to each other
 collapse onto one flow while the main flows stay in place:

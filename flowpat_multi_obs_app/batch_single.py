@@ -27,7 +27,10 @@ def compute(job):
         graph = merged_graph(frame, [record])
         graph["meta"]["name"] = f"pelagia_{record}"
         graph["meta"]["group"] = {"observation_id": record}
-        (Path(out) / f"pelagia_{record}.json").write_text(json.dumps(graph, separators=(",", ":")))
+        final = Path(out) / f"pelagia_{record}.json"
+        partial = final.with_suffix(".tmp")  # written whole or not at all: a resumed run trusts existing files
+        partial.write_text(json.dumps(graph, separators=(",", ":")))
+        partial.replace(final)
         nodes = graph["nodes"]
         return record, {
             "name": f"pelagia_{record}", "file": f"pelagia_{record}.json", "group": {"observation_id": record},
@@ -104,7 +107,7 @@ def main():
         for future in list(running):
             collect([future])
 
-    # the index makes the folder a graph version for the app (backend: any pelagia_graphs_v* folder with an index.json)
+    # the backend reads this index to know which observations have a graph
     graphs = [done[r] for r in sorted(done)]
     (out / "index.json").write_text(json.dumps({"name": "pelagia", "graphs": graphs}, indent=1))
     (out / "batch.log").write_text(

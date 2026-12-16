@@ -29,14 +29,23 @@
   async function load(currentView, speciesName) {
     request++
     const myRequest = request
-    let url = `${API}/calendar?species=${speciesName}`
+    let url = `${API}/calendar?species=${encodeURIComponent(speciesName)}`
     if (currentView) {
       for (const [key, value] of Object.entries(currentView)) {
         url += `&${key}=${value}`
       }
     }
-    const response = await fetch(url)
-    const data = await response.json()
+    let data
+    try {
+      const response = await fetch(url)
+      if (!response.ok) {
+        throw new Error(`server error ${response.status}`)
+      }
+      data = await response.json()
+    } catch (e) {
+      console.error(e)
+      return
+    }
     if (myRequest !== request) {
       return
     }

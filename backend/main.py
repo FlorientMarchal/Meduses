@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
@@ -8,6 +8,7 @@ from pathlib import Path
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -29,11 +30,11 @@ app.add_middleware(
 )
 
 db_config = {
-    "host": "127.0.0.1",
-    "port": 8889,
-    "user": "root",
-    "password": "root",
-    "database": "meduses",
+    "host": os.environ.get("DB_HOST", "127.0.0.1"),
+    "port": int(os.environ.get("DB_PORT", "8889")),
+    "user": os.environ.get("DB_USER", "root"),
+    "password": os.environ.get("DB_PASSWORD", "root"),
+    "database": os.environ.get("DB_NAME", "meduses"),
 }
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -45,6 +46,7 @@ TRAJECTORIES_CSV = FLOWMAP_DIR / "pelagia_trajectories.csv"
 GRAPHS_NAME = "v3"
 GRAPHS_DIR = FLOWMAP_DIR / f"pelagia_graphs_{GRAPHS_NAME}"
 MAX_MERGE = 300
+MAX_JOBS = 4  # merges running or waiting at the same time
 
 data = None
 merge_jobs = {}
@@ -54,12 +56,15 @@ compute_lock = threading.Lock()
 
 def query(sql, params=None):
     conn = mysql.connector.connect(**db_config)
-    cursor = conn.cursor()
-    cursor.execute(sql, params)
-    rows = cursor.fetchall()
-    cursor.close()
-    conn.close()
-    return rows
+    try:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(sql, params)
+            return cursor.fetchall()
+        finally:
+            cursor.close()
+    finally:
+        conn.close()
 
 
 def load_data():
@@ -153,11 +158,14 @@ def parse_ranges(ranges):
     result = []
     if ranges == "":
         return result
-    for part in ranges.split(","):
-        years, months = part.split(":")
-        y1, y2 = years.split("-")
-        m1, m2 = months.split("-")
-        result.append((int(y1), int(y2), int(m1), int(m2)))
+    try:
+        for part in ranges.split(","):
+            years, months = part.split(":")
+            y1, y2 = years.split("-")
+            m1, m2 = months.split("-")
+            result.append((int(y1), int(y2), int(m1), int(m2)))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="périodes invalides")
     return result
 
 
@@ -241,6 +249,19 @@ def cells_in_box(lat_max, lon_min, lat_min, lon_max, res):
     return cells
 
 
+MAX_BOX_CELLS = 200000
+
+
+def check_box(lat_max, lon_min, lat_min, lon_max, res):
+    """Refuse a box that would need too many H3 cells (memory)."""
+    if not all(math.isfinite(v) for v in (lat_max, lon_min, lat_min, lon_max)):
+        raise HTTPException(status_code=400, detail="coordonnées invalides")
+    height = abs(lat_max - lat_min) * 111.2
+    width = abs(lon_max - lon_min) * 111.2 * max(0.05, math.cos(math.radians((lat_max + lat_min) / 2)))
+    if height * width / h3.average_hexagon_area(res, unit="km^2") > MAX_BOX_CELLS:
+        raise HTTPException(status_code=400, detail="zone trop grande pour cette résolution")
+
+
 def stations_around(center_lat, center_lon, radius):
     database = load_data()
     res = pick_resolution(radius)
@@ -300,6 +321,8 @@ def flowmap_records():
 @lru_cache(maxsize=1)
 def flowmap_observations():
     records = flowmap_records()
+    if not records:
+        return []
     marks = ",".join(["%s"] * len(records))
     return query(
         "SELECT record_id, station_id, fieldwork_year, fieldwork_month, fieldwork_day, worms_id "
@@ -359,8 +382,15 @@ def compute_flowmap_candidates(record, radius, window, species):
         "WHERE presence_absence = 1 AND record_id = %s",
         (record,)
     )
+    if not rows:
+        return []
     year, month, day, origin_station, worms_id = rows[0]
-    origin_date = date(year, month, day)
+    if year is None or month is None or day is None:
+        return []
+    try:
+        origin_date = date(year, month, day)
+    except ValueError:
+        return []
     origin_species = str(worms_id)
 
     database = load_data()
@@ -397,7 +427,8 @@ def compute_flowmap_candidates(record, radius, window, species):
 
 
 @app.get("/api/flowmap/{record}/candidates")
-def flowmap_candidates(record: str, radius: float = 20, window: int = 7, species: str = ""):
+def flowmap_candidates(record: str, radius: float = Query(20, ge=1, le=200), window: int = Query(7, ge=0, le=30),
+                       species: str = ""):
     check_record(record)
     return compute_flowmap_candidates(record, radius, window, species)
 
@@ -432,6 +463,11 @@ def species_list():
 
 @app.get("/api/calendar")
 def calendar(lat_max: float = None, lon_min: float = None, lat_min: float = None, lon_max: float = None, species: str = ""):
+    box = (lat_max, lon_min, lat_min, lon_max)
+    if any(v is None for v in box) and not all(v is None for v in box):
+        raise HTTPException(status_code=400, detail="la zone doit être complète")
+    if lat_max is not None:
+        check_box(*box, 0)
     return compute_calendar(lat_max, lon_min, lat_min, lon_max, species)
 
 
@@ -456,9 +492,10 @@ def compute_calendar(lat_max, lon_min, lat_min, lon_max, species):
 
 
 @app.get("/api/stations")
-def stations(res: int, lat_max: float, lon_min: float, lat_min: float, lon_max: float,
-             ranges: str = "", species: str = ""):
+def stations(lat_max: float, lon_min: float, lat_min: float, lon_max: float,
+             res: int = Query(ge=0, le=9), ranges: str = "", species: str = ""):
     database = load_data()
+    check_box(lat_max, lon_min, lat_min, lon_max, res)
     filters = make_filters(ranges=ranges, species=species)
 
     result = []
@@ -542,6 +579,8 @@ def flowmap_merge(req: MergeRequest):
     with jobs_lock:
         job = merge_jobs.get(key)
         if job is None or job["status"] == "error":
+            if sum(1 for j in merge_jobs.values() if j["status"] == "running") >= MAX_JOBS:
+                raise HTTPException(status_code=429, detail="trop de calculs en cours, réessayez dans un moment")
             merge_jobs[key] = {"status": "running", "message": "", "started": time.time(), "estimate": 8 + 0.65 * len(records)}
             thread = threading.Thread(target=run_merge, args=(key, records, req.radius, req.window), daemon=True)
             thread.start()

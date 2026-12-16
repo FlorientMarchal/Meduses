@@ -21,6 +21,15 @@
   } from './colors.js'
 
   const API = API_URL
+  const enc = encodeURIComponent
+
+  async function getJson(url) {
+    const response = await fetch(url)
+    if (!response.ok) {
+      throw new Error(`server error ${response.status}`)
+    }
+    return response.json()
+  }
   const BOUNDS = { type: 'MultiPoint', coordinates: [[-10, 28], [41, 48.5]] }
   const RADIUS = 2.6
   const RADIUS_MAX = 9
@@ -201,7 +210,7 @@
       height: rect.height,
       rect,
       ...buildParts({
-        svgEl, analysisSvgEl, flowPaths: flowsToSvg(), wrapperEl: svgEl.parentElement, width: rect.width, height: rect.height, prefix,
+        svgEl, analysisSvgEl, flowPaths: showCrossHeat ? '' : flowsToSvg(), wrapperEl: svgEl.parentElement, width: rect.width, height: rect.height, prefix,
         sea: getComputedStyle(svgEl.parentElement).backgroundColor,
         matrix: [scale * transform.k, offX + scale * transform.x, offY + scale * transform.y],
         land: path(land),
@@ -234,10 +243,10 @@
   const candidateCache = new Map()
 
   function getCandidates(record) {
-    const url = `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${species}`
+    const url = `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${enc(species)}`
     let promise = candidateCache.get(url)
     if (!promise) {
-      promise = fetch(url).then(response => response.json())
+      promise = getJson(url)
       promise.catch(() => candidateCache.delete(url))
       candidateCache.set(url, promise)
       if (candidateCache.size > 3000) {
@@ -304,10 +313,11 @@
   }
 
   async function ensureAllList() {
-    if (allListSpecies === species) {
+    const wanted = species
+    if (allListSpecies === wanted) {
       return
     }
-    const everything = await (await fetch(`${API}/flowmaps?ranges=&species=${species}`)).json()
+    const everything = await getJson(`${API}/flowmaps?ranges=&species=${enc(wanted)}`)
     flowByStationAll = new Map()
     for (const f of everything) {
       if (!flowByStationAll.has(f.id)) {
@@ -315,15 +325,14 @@
       }
       flowByStationAll.get(f.id).push(f)
     }
-    allListSpecies = species
+    allListSpecies = wanted
   }
 
   const hasFlowmap = candidate => (flowByStationAll.get(candidate.id) ?? []).some(flow => flow.date && (candidate.dates ?? []).includes(flow.date))
 
   async function loadFlowListNow() {
     await ensureAllList()
-    const response = await fetch(`${API}/flowmaps?ranges=${ranges}&species=${species}`)
-    const list = await response.json()
+    const list = await getJson(`${API}/flowmaps?ranges=${enc(ranges)}&species=${enc(species)}`)
     flowByStation = new Map()
     flowTotal = list.length
     for (const f of list) {
@@ -455,7 +464,15 @@
       return
     }
     rememberStep()
-    const graphs = await Promise.all(fresh.map(item => getGraph(item.record)))
+    let graphs
+    try {
+      graphs = await Promise.all(fresh.map(item => getGraph(item.record)))
+    } catch {
+      if (token === chainToken) {
+        flowNotice = 'Some flowmaps could not be loaded'
+      }
+      return
+    }
     if (token !== chainToken) {
       return
     }
@@ -825,6 +842,9 @@
     if (e.key !== 'Escape' || readonly) {
       return
     }
+    if (e.target instanceof Element && e.target.closest('dialog, input:not([type=range]):not([type=checkbox]), textarea, select, [contenteditable]')) {
+      return
+    }
     if (lassoMode) { lassoMode = false; return }
     if (flowMenu) {
       closeFlowMenu()
@@ -1141,8 +1161,22 @@
     const zoomChange = transform.k / flowTransform.k
     const x = transform.x - flowTransform.x * zoomChange
     const y = transform.y - flowTransform.y * zoomChange
-    const paths = flowData.map(flow => `<path d="${line(flow.points.map(p => p.point))}" fill="none" stroke="${flowStroke(flow, lastFlowMax)}" stroke-width="${flow.weight}" stroke-opacity="${FLOW_OPACITY}"/>`)
-    return `<g transform="translate(${x}, ${y}) scale(${zoomChange})">${paths.join('')}</g>`
+    const round = value => Math.round(value * 10) / 10
+    const gradients = []
+    const paths = flowData.map((flow, number) => {
+      let stroke = flowStroke(flow, lastFlowMax)
+      const endColor = flowEnd(flow, lastFlowMax)
+      if (endColor) {
+        const [x1, y1] = flow.points[0].point
+        const [x2, y2] = flow.points[flow.points.length - 1].point
+        gradients.push(`<linearGradient id="flow${number}" gradientUnits="userSpaceOnUse" x1="${round(x1)}" y1="${round(y1)}" x2="${round(x2)}" y2="${round(y2)}">`
+          + `<stop offset="0" stop-color="${stroke}"/><stop offset="1" stop-color="${endColor}"/></linearGradient>`)
+        stroke = `url(#flow${number})`
+      }
+      return `<path d="${line(flow.points.map(p => p.point))}" fill="none" stroke="${stroke}" stroke-width="${flow.weight}" stroke-opacity="${FLOW_OPACITY}"/>`
+    })
+    const defs = gradients.length > 0 ? `<defs>${gradients.join('')}</defs>` : ''
+    return `<g transform="translate(${x}, ${y}) scale(${zoomChange})">${defs}${paths.join('')}</g>`
   }
 
   const endTime = (entry, f) => entry.times ? entry.offset + (entry.times.get(String(f.points[0].childId)) ?? f.time) : undefined
@@ -1160,7 +1194,11 @@
     let raw = mergedMemo.get(key)
     if (!raw) {
       for (;;) {
-        const status = await (await fetch(`${API}/flowmap-merge/${key}`)).json()
+        const statusResponse = await fetch(`${API}/flowmap-merge/${key}`)
+        if (!statusResponse.ok) {
+          throw new Error(statusResponse.status === 404 ? 'the computation was lost (server restarted?), try again' : `server error ${statusResponse.status}`)
+        }
+        const status = await statusResponse.json()
         if (request !== flowRequest) {
           return null
         }
@@ -1172,7 +1210,7 @@
         }
         await new Promise(resolve => setTimeout(resolve, 1000))
       }
-      raw = await (await fetch(`${API}/flowmap-merge/${key}/graph`)).json()
+      raw = await getJson(`${API}/flowmap-merge/${key}/graph`)
       mergedMemo.set(key, raw)
       if (mergedMemo.size > 3) {
         mergedMemo.delete(mergedMemo.keys().next().value)
@@ -1408,7 +1446,13 @@
     const wantDetail = zoomK >= DETAIL_ZOOM
     if (wantDetail && coastDetail === null && !coastLoading) {
       coastLoading = true
-      coastDetail = await (await fetch(coastUrl)).json()
+      try {
+        coastDetail = await getJson(coastUrl)
+      } catch (e) {
+        console.error(e)
+        coastLoading = false
+        return
+      }
       return updateCoast()
     }
     if (wantDetail && coastDetail === null) {
@@ -1696,12 +1740,17 @@
     if (![...loadTopLeft, ...loadBottomRight].every(Number.isFinite)) {
       return
     }
-    const stationsUrl = `${API}/stations?ranges=${ranges}&species=${species}&res=${getResolution()}`
+    const stationsUrl = `${API}/stations?ranges=${enc(ranges)}&species=${enc(species)}&res=${getResolution()}`
       + `&lat_max=${loadTopLeft[1]}&lon_min=${loadTopLeft[0]}`
       + `&lat_min=${loadBottomRight[1]}&lon_max=${loadBottomRight[0]}`
 
-    const response = await fetch(stationsUrl)
-    const points = await response.json()
+    let points
+    try {
+      points = await getJson(stationsUrl)
+    } catch (e) {
+      console.error(e)
+      return
+    }
     if (myRequest !== pointsRequest) {
       return
     }
@@ -2035,7 +2084,7 @@
     width: 12px;
     height: 12px;
     border: 2px solid var(--border);
-    border-top-color: #ff7f66;
+    border-top-color: #31a5fa;
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
   }

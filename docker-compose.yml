@@ -5,7 +5,7 @@ services:
       context: .
       dockerfile: deploy/Dockerfile.db
     restart: unless-stopped
-    # Le backend cherche MySQL sur 127.0.0.1:8889 (en dur dans main.py) : MySQL écoute donc sur 8889
+    # Le backend cherche MySQL sur 127.0.0.1:8889 par défaut (DB_HOST, DB_PORT) : MySQL écoute donc sur 8889
     command: ["--port=8889"]
     environment:
       MYSQL_ROOT_PASSWORD: root

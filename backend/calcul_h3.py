@@ -4,11 +4,11 @@ import h3
 import mysql.connector
 
 db_config = {
-    'host': '127.0.0.1',
-    'port': 8889,
-    'user': 'root',
-    'password': 'root',
-    'database': 'meduses'
+    'host': os.environ.get('DB_HOST', '127.0.0.1'),
+    'port': int(os.environ.get('DB_PORT', '8889')),
+    'user': os.environ.get('DB_USER', 'root'),
+    'password': os.environ.get('DB_PASSWORD', 'root'),
+    'database': os.environ.get('DB_NAME', 'meduses')
 }
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))

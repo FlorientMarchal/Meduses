@@ -212,6 +212,7 @@
   let yearFirst = $state(0)
   let yearLast = $state(0)
   let yearsLoaded = $state(false)
+  let loadError = $state('')
 
   let selections = $state([])
 
@@ -292,14 +293,25 @@
   })
 
   onMount(async () => {
-    const response = await fetch(`${API}/years`)
-    const years = await response.json()
-    yearFirst = years.min
-    yearLast = years.max
-    yearsLoaded = true
+    try {
+      const response = await fetch(`${API}/years`)
+      if (!response.ok) {
+        throw new Error(`server error ${response.status}`)
+      }
+      const years = await response.json()
+      yearFirst = years.min
+      yearLast = years.max
+      yearsLoaded = true
 
-    const speciesResponse = await fetch(`${API}/species`)
-    speciesList = await speciesResponse.json()
+      const speciesResponse = await fetch(`${API}/species`)
+      if (!speciesResponse.ok) {
+        throw new Error(`server error ${speciesResponse.status}`)
+      }
+      speciesList = await speciesResponse.json()
+    } catch (error) {
+      console.error(error)
+      loadError = 'The server could not be reached: reload the page to try again'
+    }
   })
 
   let ranges = $derived(rangesOf(selections))
@@ -451,8 +463,10 @@
     {#if speciesSearch !== ''}
       <button class="clear" onclick={() => speciesSearch = ''}>Change species</button>
     {/if}
-    {#if !species}
-      <div class="start-hint">① Start by choosing a species: the next steps unlock afterwards.</div>
+    {#if loadError}
+      <div class="start-hint load-error" role="alert">{loadError}</div>
+    {:else if !species}
+      <div class="start-hint">① Start by choosing a taxon: the next steps unlock afterwards.</div>
     {:else if !periodChosen}
       <div class="start-hint">② Now choose a period in the heatmap at the bottom (click a month, or drag over several): everything else unlocks afterwards.</div>
     {/if}
@@ -473,11 +487,11 @@
       </div>
       <div class="neighbor-settings">
         <label>Search radius: {radiusShown} km
-          <input type="range" min="5" max="100" step="5" value={radiusShown}
+          <input type="range" min="5" max="100" step="5" value={radiusShown} style="--pct: {(radiusShown - 5) / 95 * 100}%"
             oninput={e => radiusShown = +e.currentTarget.value} onchange={e => flowRadius = +e.currentTarget.value} />
         </label>
         <label>Date window: ± {windowShown} days
-          <input type="range" min="1" max="5" value={windowShown}
+          <input type="range" min="1" max="5" value={windowShown} style="--pct: {(windowShown - 1) / 4 * 100}%"
             oninput={e => windowShown = +e.currentTarget.value} onchange={e => flowWindow = +e.currentTarget.value} />
         </label>
       </div>
@@ -715,13 +729,13 @@
     transition: transform 0.2s;
   }
   .switch input:checked + .track {
-    background: #ff7f66;
+    background: #31a5fa;
   }
   .switch input:checked + .track::after {
     transform: translateX(18px);
   }
   .switch input:focus-visible + .track {
-    outline: 2px solid #6b8afd;
+    outline: 2px solid #31a5fa;
     outline-offset: 2px;
   }
   :global(:root[data-theme="dark"]) .logos img {
@@ -736,7 +750,8 @@
   }
   .gated { display: flex; flex-direction: column; transition: opacity 0.25s; }
   .locked { opacity: 0.4; filter: grayscale(1); cursor: not-allowed; }
-  .start-hint { margin: 0.5rem 0; padding: 0.5rem 0.6rem; background: var(--card); border-left: 3px solid var(--flow-accent); font-size: 0.85rem; line-height: 1.3; }
+  .start-hint { margin: 0.5rem 0; padding: 0.5rem 0.6rem; background: var(--card); border: 2px solid var(--flow-accent); font-size: 0.85rem; line-height: 1.3; }
+  .start-hint.load-error { border-color: #e5484d; }
   .left { grid-area: left; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
   .map-area {
     grid-area: map;
@@ -830,8 +845,8 @@
     overflow: hidden;
   }
   .combo.open {
-    border-color: #6b8afd;
-    box-shadow: 0 0 0 3px rgba(107, 138, 253, 0.25);
+    border-color: #31a5fa;
+    box-shadow: 0 0 0 3px rgba(49, 165, 250, 0.25);
   }
   .combo input {
     flex: 1;
@@ -902,9 +917,9 @@
   }
   .stage { position: relative; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); gap: 6px; width: 100%; height: 100%; }
   .remove-row { position: absolute; top: 10px; right: 10px; z-index: 10; width: auto; margin: 0; padding: 0.45rem 0.9rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
-  .remove-row:hover { border-color: #ff7f66; }
+  .remove-row:hover { border-color: #31a5fa; }
   .add-pane { position: absolute; bottom: 10px; width: auto; margin: 0; left: 50%; transform: translateX(-50%); z-index: 10; padding: 0.45rem 1rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
-  .add-pane:hover:not(:disabled) { border-color: #ff7f66; }
+  .add-pane:hover:not(:disabled) { border-color: #31a5fa; }
   .add-pane:disabled { opacity: 0.5; cursor: default; }
   .stage :global(.map-wrapper) { contain: none; min-height: 0; }
   .pane.waiting { opacity: 0.4; filter: grayscale(1); }
@@ -969,7 +984,7 @@
     margin-top: 0.5rem;
     padding: 0.55rem 0.6rem;
     background: var(--card);
-    border-left: 3px solid var(--flow-accent);
+    border: 2px solid var(--flow-accent);
     font-size: 0.82rem;
     display: flex;
     flex-direction: column;
@@ -1007,7 +1022,7 @@
   .choices-empty { font-size: 0.8rem; color: var(--faint); padding: 0.4rem 0; }
   .choice-cards { list-style: none; margin: 0.4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
   .choice-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow: hidden; }
-  .choice-card.active { border-color: #ff7f66; box-shadow: 0 0 0 1px #ff7f66; }
+  .choice-card.active { border-color: #31a5fa; box-shadow: 0 0 0 1px #31a5fa; }
   .choice-top { display: flex; align-items: stretch; }
   .choice-card button { width: auto; background: none; color: var(--text); }
   .choice-card .choice-toggle { width: 100%; }

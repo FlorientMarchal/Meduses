@@ -13,7 +13,7 @@ LIRMM / MARBEC project.
   other controls unlock step by step.
 - **Map and heatmap**: observation stations (colored by number of observations) filtered by species (taxonomy) and by
   period. The **View** switch shows either the flowmaps or the heatmap of their crossings; the **Observations** switch
-  shows or hides the other stations (the neighbors of the displayed flowmaps are drawn in orange).
+  shows or hides the other stations (the neighbors of the displayed flowmaps are drawn in green).
 - **Flowmaps** (two tabs in the left panel):
   - **Select**: show one flowmap (click a station), all the flowmaps of a period, or a lasso selection; edit the
     selection (add or remove stations). Several flowmaps are merged into a single one, computed by the server and
@@ -34,9 +34,10 @@ LIRMM / MARBEC project.
 |---|---|
 | `frontend/` | User interface: Svelte 5 + d3 + Vite. `src/App.svelte` (panel and comparison), `src/lib/Carte.svelte` (map, flows, heatmap of crossings), `src/lib/exportMap.js` (export), `src/lib/colors.js` (light / dark palettes) |
 | `backend/` | FastAPI API (`main.py`) and the script importing the observations into MySQL with H3 cell computation (`calcul_h3.py`) |
-| `flowmap/` | `flowpat-layout` library (flow computation in the browser) and precomputed graphs `pelagia_graphs_v3/` (one JSON per observation) |
+| `flowmap/` | `flowpat-layout` library (flow computation in the browser) and precomputed graphs `pelagia_graphs_v3/` (one JSON per observation). Not versioned: `pelagia_trajectories.csv` (trajectories, 3.4 GB) and `pelagia_multi/` (cache of merged flowmaps, created by the server) |
 | `flowpat_multi_obs_app/` | Python pipeline (trajectories → graph): merges several observations on demand for the server, and regenerates the single graphs (`batch_single.py`) |
 | `data/` | The observations source file (`BD_Cnidaria_Ctenophora.csv`, not versioned) |
+| `deploy/` | Docker setup (nginx + API + MySQL), see `deploy/README.md`; `docker-compose.yml` is at the root |
 
 ## Installation
 
@@ -44,16 +45,16 @@ Requirements: Python 3, Node.js, MySQL (for example through MAMP, port 8889).
 
 ### 1. Database
 
-Create a `meduses` database (credentials in `backend/main.py`: `root` / `root`, port `8889`), then import the
-observations:
+Create a `meduses` database and its tables (`deploy/db/00-schema.sql`), then import the observations. The connection
+defaults to `root` / `root` on `127.0.0.1:8889`; the `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`
+environment variables change it, for the import script and the backend alike:
 
 ```bash
+mysql -h127.0.0.1 -P8889 -uroot -proot meduses < deploy/db/00-schema.sql
 python3 -m venv venv && source venv/bin/activate
 pip install fastapi uvicorn mysql-connector-python h3 pandas
 python backend/calcul_h3.py        # reads data/BD_Cnidaria_Ctenophora.csv
 ```
-
-The table schema (`station`, `Observation`, `Taxonomie`, `Projet`) is not versioned in this repository.
 
 ### 2. Backend
 

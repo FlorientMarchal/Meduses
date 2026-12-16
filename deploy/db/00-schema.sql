@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS `Observation` (
   KEY `idx_species` (`worms_id`),
   KEY `idx_obs_station_year_month` (`station_id`,`fieldwork_year`,`fieldwork_month`),
   CONSTRAINT `observation_ibfk_1` FOREIGN KEY (`worms_id`) REFERENCES `Taxonomie` (`worms_id`),
-  CONSTRAINT `observation_ibfk_2` FOREIGN KEY (`station_id`) REFERENCES `Station` (`station_id`),
+  CONSTRAINT `observation_ibfk_2` FOREIGN KEY (`station_id`) REFERENCES `station` (`station_id`),
   CONSTRAINT `observation_ibfk_3` FOREIGN KEY (`project_id`) REFERENCES `Projet` (`project_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;

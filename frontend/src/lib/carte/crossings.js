@@ -108,7 +108,7 @@ function crossingPosition(first, second) {
 }
 
 export function findCrossings(entries) {
-  const cacheKey = entries.map(entry => entry.record).join(',')
+  const cacheKey = entries.map(entry => `${entry.record}@${entry.anchor?.lat},${entry.anchor?.lon}`).join(',')
   let result = crossingsCache.get(cacheKey)
 
   if (result === undefined) {
