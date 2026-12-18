@@ -23,10 +23,16 @@
     41.8,
     42.6
   ],
-  "Barcelona & Maresme": [
+  "Barcelona": [
     0.3,
     3.6,
     41.2,
+    41.45
+  ],
+  "Maresme & Blanes": [
+    0.3,
+    3.6,
+    41.45,
     41.8
   ],
   "Catalonia south (Tarragona, Ebro delta)": [

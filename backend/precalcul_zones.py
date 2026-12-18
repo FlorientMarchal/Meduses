@@ -60,7 +60,7 @@ def main():
     species_list = args.species or ["Pelagia"]
     zones = json.loads((Path(__file__).parent / "zones.json").read_text())
 
-    jobs = []
+    jobs = []  # (taxon, zone, période, flowmaps de l'année ou du mois, flowmaps de chaque mois si l'année est refusée)
     for species in species_list:
         everything = call(args.base, "/api/flowmaps?species=" + urllib.parse.quote(species))
         years = sorted({int(item["date"][:4]) for item in everything if item.get("date")})
@@ -70,26 +70,36 @@ def main():
                 inside = [item for item in items if in_zone(item, box)]
                 if len(inside) < 2:
                     continue
-                if len(inside) <= MAX_YEAR:
-                    jobs.append((species, name, str(year), sorted(item["record"] for item in inside)))
-                    continue
                 months = {}
                 for item in inside:
                     if item.get("date"):
                         months.setdefault(item["date"][:7], []).append(item["record"])
-                for month, records in sorted(months.items()):
-                    if 2 <= len(records) <= MAX_MERGE:
-                        jobs.append((species, name, month, sorted(records)))
+                monthly = [(month, sorted(records)) for month, records in sorted(months.items()) if 2 <= len(records) <= MAX_MERGE]
+                if len(inside) <= MAX_YEAR:
+                    jobs.append((species, name, str(year), sorted(item["record"] for item in inside), monthly))
+                else:
+                    for month, records in monthly:
+                        jobs.append((species, name, month, records, []))
 
     estimate = sum(8 + 0.65 * len(job[3]) for job in jobs)
     print(f"{len(jobs)} fusions, environ {estimate / 60:.0f} min si rien n'est en cache", flush=True)
     if args.dry_run:
         return
-    for number, (species, name, period, records) in enumerate(jobs, 1):
+    for number, (species, name, period, records, monthly) in enumerate(jobs, 1):
         started = time.time()
         try:
-            status = merge(args.base, records, args.radius, args.window)
-            result = status["status"]
+            result = merge(args.base, records, args.radius, args.window)["status"]
+        except urllib.error.HTTPError as e:
+            if e.code == 422 and monthly:  # année trop lourde pour la mémoire : mois par mois
+                done = 0
+                for month, month_records in monthly:
+                    try:
+                        done += merge(args.base, month_records, args.radius, args.window)["status"] == "done"
+                    except Exception:
+                        pass
+                result = f"trop lourde pour la mémoire, {done}/{len(monthly)} mois calculés"
+            else:
+                result = f"refusée ({e.code})"
         except Exception as e:
             result = f"erreur : {e}"
         print(f"[{number}/{len(jobs)}] {species} · {name} · {period} · {len(records)} flowmaps → {result} ({time.time() - started:.0f} s)", flush=True)
