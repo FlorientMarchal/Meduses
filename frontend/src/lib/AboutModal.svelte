@@ -33,16 +33,23 @@
         Observations shows or hides the neighbor observations (in green). The search radius and the
         date window set what counts as a neighbor.</li>
       <li>Select: click a station on the map, use Show all for the whole period, or draw a
-        lasso around several stations. Several observations are merged into a single flowmap (up to 300). Add or
+        lasso around several stations. Several observations are merged into a single flowmap. Add or
         remove observations from the selection at any time.</li>
+      <li>Zones: pick a predefined zone (a coastal region or an island) or draw one with the lasso. The zone is kept:
+        choose another period in the heatmap, for example a year, and its flowmaps are recomputed. The yearly merges
+        of the predefined zones are already computed, so they appear quickly.</li>
+      <li>Split by month: when a selection covers several months, tick this option to get one flowmap and one saved
+        choice per month instead of a single huge merged flowmap. A merge too heavy for the server is refused with a
+        message: pick a single month or a smaller zone.</li>
       <li>Saved choices: press Save as a choice to keep a selection. Choices are named after
         their month and year and sorted by date; open one to see its observations and remove any of them.
         They stay in your browser and are tied to the species.</li>
       <li>Undo: the arrows above the selection, or Ctrl + Z (redo with
         Ctrl + Shift + Z), step back through your choices and selections.</li>
-      <li>Compare: each row shows two saved choices side by side, zooming and moving together. Use
-        + Add a row to compare more (up to three rows, independent of each other) and Remove row to
-        take one away.</li>
+      <li>Compare: a grid of maps, each showing a saved choice. Add rows and columns, or press One year per
+        column to place your choices automatically (one month per row). All the maps zoom and move together.
+        With more than two rows, the page scrolls: use Ctrl or Cmd + wheel to zoom.</li>
+      <li>Opacity: the slider under the date window makes the flowmaps more or less transparent.</li>
       <li>Export: save the map, or all the compared maps, as PNG or SVG with its legend and an
         optional title line.</li>
     </ul>
