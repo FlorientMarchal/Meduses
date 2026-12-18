@@ -42,7 +42,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
-    mem_limit: 2g   # un calcul qui s'emballe est tué, il ne fait pas tomber la machine
+    mem_limit: 12g   # les grosses fusions (60+ flowmaps) dépassaient 2 Go ; un calcul qui s'emballe reste tué sans faire tomber la machine
     # Trajectoires (3 Go, non versionnées) : volume Docker rempli une fois pour toutes, voir deploy/README.md
     environment:
       TRAJECTORIES_CSV: /traj/pelagia_trajectories.csv

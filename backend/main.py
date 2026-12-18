@@ -523,6 +523,50 @@ class MergeRequest(BaseModel):
     window: float = 1.8
 
 
+def memory_limit_gb():
+    """Mémoire dont dispose l'API : variable MERGE_MEMORY_GB, sinon limite du conteneur, sinon mémoire de la machine."""
+    if os.environ.get("MERGE_MEMORY_GB"):
+        return float(os.environ["MERGE_MEMORY_GB"])
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            value = Path(path).read_text().strip()
+            if value.isdigit() and int(value) < 1 << 50:
+                return int(value) / 2**30
+        except OSError:
+            pass
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) / 2**20
+    except OSError:
+        pass
+    return None
+
+
+def merge_cost(records, radius, window):
+    """Estimation de la mémoire (en Go) d'une fusion, d'après le nombre de paires de points proches (à moins de
+    `radius` km et `window` × 1,5 jours) dans les graphes des observations. Mesuré sur nos fusions : environ 1 Go par
+    milliard de paires pondérées ; elles échouent au-delà de 1,4e10 et réussissent jusqu'à 0,9e10. Renvoie None si
+    numpy ou scipy manquent (aucun contrôle)."""
+    try:
+        import numpy as np
+        from scipy.spatial import cKDTree
+    except ImportError:
+        return None
+    blocks = []
+    for record in records:
+        nodes = read_graph(record)["nodes"]
+        blocks.append(np.array([[n["lat"], n["lon"], n["time"], n.get("points", 1)] for n in nodes], dtype=float))
+    data = np.vstack(blocks)
+    lat = np.radians(data[:, 0])
+    space = np.c_[data[:, 1] * 111.32 * np.cos(lat) / radius, data[:, 0] * 110.57 / radius, data[:, 2] / (window * 1.5)]
+    pairs = cKDTree(space).query_pairs(1.0, output_type="ndarray")
+    if len(pairs) == 0:
+        return 0.0
+    weight = data[:, 3]
+    return float((weight[pairs[:, 0]] * weight[pairs[:, 1]]).sum()) / 1e9
+
+
 def merge_key(records, radius, window):
     text = f"{GRAPHS_NAME}|{radius:g}|{window:g}|{','.join(records)}"
     return hashlib.sha1(text.encode()).hexdigest()[:16]
@@ -564,6 +608,8 @@ def run_merge(key, records, radius, window):
             with jobs_lock:
                 if merge_jobs.get(key, {}).get("status") == "stopped":
                     return
+            if proc.returncode in (-9, 137):
+                raise RuntimeError("Not enough memory to merge these flowmaps: pick a single month or a smaller zone.")
             raise RuntimeError((err or out or "multi_obs.py a échoué").strip()[-300:])
 
         target = MULTI_DIR / key
@@ -624,6 +670,13 @@ def flowmap_merge(req: MergeRequest):
     key = merge_key(records, req.radius, req.window)
     if (MULTI_DIR / key / "graph.json").exists():
         return {"key": key, "status": "done"}
+
+    needed = merge_cost(records, req.radius, req.window)
+    available = memory_limit_gb()
+    if needed is not None and available is not None and needed > 0.85 * available:
+        raise HTTPException(status_code=422, detail=(
+            f"Too many dense flowmaps to merge here: about {needed:.0f} GB of memory needed, {available:.0f} GB available. "
+            "Pick a single month, a smaller zone, or tick Split by month."))
 
     with jobs_lock:
         job = merge_jobs.get(key)

@@ -1,4 +1,4 @@
-"""Précalcule les flowmaps fusionnées par zone et par année (ou par mois si une année dépasse MAX_MERGE).
+"""Précalcule les flowmaps fusionnées par zone et par année (ou par mois si une année dépasse MAX_YEAR flowmaps).
 
 Utilise l'API en HTTP : les fusions arrivent dans le cache habituel (flowmap/pelagia_multi) et sont ensuite
 instantanées dans l'interface (zone + année dans la heatmap).
@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 
 MAX_MERGE = 300
+MAX_YEAR = 100  # au-delà, une fusion annuelle manque de mémoire : on calcule mois par mois
 
 
 def call(base, path, body=None):
@@ -69,7 +70,7 @@ def main():
                 inside = [item for item in items if in_zone(item, box)]
                 if len(inside) < 2:
                     continue
-                if len(inside) <= MAX_MERGE:
+                if len(inside) <= MAX_YEAR:
                     jobs.append((species, name, str(year), sorted(item["record"] for item in inside)))
                     continue
                 months = {}

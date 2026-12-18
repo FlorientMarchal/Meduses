@@ -1258,7 +1258,7 @@
     cursor: not-allowed;
   }
   .stop-all { margin-top: 0.4rem; padding: 0.2rem 0.6rem; font: inherit; font-size: 0.75rem; cursor: pointer; border: 1px solid var(--faint); border-radius: 6px; background: transparent; color: inherit; }
-  .month-guide { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.82rem; padding: 0.5rem; border: 1px solid var(--border); border-left: 3px solid #31a5fa; border-radius: 8px; }
+  .month-guide { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.82rem; padding: 0.5rem; border: 1px solid var(--border); border-radius: 8px; }
   .zone-pick { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; }
   .zone-pick select { width: 100%; }
   .zone-warning { color: #f0a030; opacity: 1 !important; }

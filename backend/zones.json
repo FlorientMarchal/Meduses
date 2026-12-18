@@ -1,18 +1,104 @@
 {
-  "Alboran & Andalusia": [-6.5, -1.5, 35.0, 37.8],
-  "Valencia & Alicante coast": [-2.0, 0.8, 37.8, 40.5],
-  "Balearic Islands": [0.9, 4.6, 38.5, 40.4],
-  "Catalonia north (Costa Brava, Barcelona)": [0.3, 3.6, 41.2, 42.6],
-  "Catalonia south (Tarragona, Ebro delta)": [0.3, 3.6, 40.4, 41.2],
-  "Gulf of Lion": [3.0, 6.0, 42.6, 43.8],
-  "Provence & Riviera": [5.5, 8.0, 42.8, 44.0],
-  "Liguria & Tuscany": [8.0, 11.0, 42.0, 44.6],
-  "Corsica": [8.2, 9.8, 41.2, 43.2],
-  "Sardinia": [8.0, 10.0, 38.8, 41.2],
-  "Tyrrhenian south & Naples": [11.0, 16.5, 38.0, 42.0],
-  "Sicily & Malta": [12.0, 16.5, 35.5, 38.0],
-  "Adriatic": [12.0, 20.0, 42.0, 46.0],
-  "Ionian & Greece": [16.5, 27.0, 36.0, 41.0],
-  "Aegean & Eastern Med": [27.0, 36.0, 31.0, 41.0],
-  "North Africa": [-2.0, 12.0, 32.0, 37.5]
+  "Alboran & Andalusia": [
+    -6.5,
+    -1.5,
+    35.0,
+    37.8
+  ],
+  "Valencia & Alicante coast": [
+    -2.0,
+    0.8,
+    37.8,
+    40.5
+  ],
+  "Balearic Islands": [
+    0.9,
+    4.6,
+    38.5,
+    40.4
+  ],
+  "Costa Brava": [
+    0.3,
+    3.6,
+    41.8,
+    42.6
+  ],
+  "Barcelona & Maresme": [
+    0.3,
+    3.6,
+    41.2,
+    41.8
+  ],
+  "Catalonia south (Tarragona, Ebro delta)": [
+    0.3,
+    3.6,
+    40.4,
+    41.2
+  ],
+  "Gulf of Lion": [
+    3.0,
+    6.0,
+    42.6,
+    43.8
+  ],
+  "Provence & Riviera": [
+    5.5,
+    8.0,
+    42.8,
+    44.0
+  ],
+  "Liguria & Tuscany": [
+    8.0,
+    11.0,
+    42.0,
+    44.6
+  ],
+  "Corsica": [
+    8.2,
+    9.8,
+    41.2,
+    43.2
+  ],
+  "Sardinia": [
+    8.0,
+    10.0,
+    38.8,
+    41.2
+  ],
+  "Tyrrhenian south & Naples": [
+    11.0,
+    16.5,
+    38.0,
+    42.0
+  ],
+  "Sicily & Malta": [
+    12.0,
+    16.5,
+    35.5,
+    38.0
+  ],
+  "Adriatic": [
+    12.0,
+    20.0,
+    42.0,
+    46.0
+  ],
+  "Ionian & Greece": [
+    16.5,
+    27.0,
+    36.0,
+    41.0
+  ],
+  "Aegean & Eastern Med": [
+    27.0,
+    36.0,
+    31.0,
+    41.0
+  ],
+  "North Africa": [
+    -2.0,
+    12.0,
+    32.0,
+    37.5
+  ]
 }
