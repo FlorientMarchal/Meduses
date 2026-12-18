@@ -101,3 +101,27 @@ function earliestDate(choice) {
 export function sortChoices(choices) {
   choices.sort((first, second) => earliestDate(first).localeCompare(earliestDate(second)))
 }
+
+// Mois et années cités dans un texte ("Mar 2025 – Sep 2025", "March – September 2025"), pour savoir si deux libellés disent la même chose
+function monthsOf(text) {
+  const found = [...String(text).matchAll(/([A-Za-z]{3})[a-z]*\.?(?:\s+(\d{4}))?/g)].map(match => [match[1].toLowerCase(), match[2] ?? null])
+  let year = null
+  for (let i = found.length - 1; i >= 0; i--) {
+    if (found[i][1]) {
+      year = found[i][1]
+    } else {
+      found[i][1] = year
+    }
+  }
+  return found.map(([month, y]) => `${month} ${y}`).join(',')
+}
+
+// Libellé d'un choix sans répétition : le nom, la période seulement si elle apporte autre chose, puis le nombre
+export function choiceLabel(choice) {
+  const parts = [choice.name]
+  if (choice.period && monthsOf(choice.period) !== monthsOf(choice.name)) {
+    parts.push(choice.period)
+  }
+  parts.push(choice.count)
+  return parts.join(' · ')
+}

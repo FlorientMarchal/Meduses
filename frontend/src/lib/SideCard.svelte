@@ -1,4 +1,5 @@
 <script>
+  import { choiceLabel } from './carte/choices.js'
   let { side, onRight = false, centered = false, source = $bindable(), choices = [], notice = '', onshow } = $props()
 </script>
 
@@ -7,7 +8,7 @@
   <label class="row">
     <select aria-label="Selection of map {side}" disabled={choices.length === 0} bind:value={source} onchange={() => setTimeout(() => { if (source !== 'period') onshow() }, 0)}>
       <option value="period" disabled>Choose a selection…</option>
-      {#each choices as c, i}<option value={`c${i}`}>{c.name} · {c.period} · {c.count}</option>{/each}
+      {#each choices as c, i}<option value={`c${i}`}>{choiceLabel(c)}</option>{/each}
     </select>
   </label>
   {#if choices.length === 0}

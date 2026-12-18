@@ -6,6 +6,7 @@
   import SideCard from './lib/SideCard.svelte'
   import { downloadSvg, downloadPng, standalone, compose, withTitle } from './lib/exportMap.js'
   import { setDark } from './lib/colors.js'
+  import { choiceLabel } from './lib/carte/choices.js'
   import AboutModal from './lib/AboutModal.svelte'
   import lirmmLogo from './assets/lirmm-logo.png'
   import marbecLogo from './assets/marbec-logo-transparent.png'
@@ -411,7 +412,7 @@
     if (!choice) {
       return ''
     }
-    return `${choice.name} · ${choice.period} · ${choice.count}`
+    return choiceLabel(choice)
   }
 
   function showSide(side) {
