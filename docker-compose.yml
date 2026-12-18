@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     # Le backend cherche MySQL sur 127.0.0.1:8889 par défaut (DB_HOST, DB_PORT) : MySQL écoute donc sur 8889
     command: ["--port=8889"]
+    mem_limit: 1g
     environment:
       MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: meduses
@@ -23,6 +24,8 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.api
+      args:
+        WITH_MERGE: 1   # dépendances scientifiques de la fusion de graphes
     restart: unless-stopped
     # Même réseau que db : 127.0.0.1:8889 pointe vers MySQL, sans modifier le code du backend.
     # MySQL n'est publié nulle part : seul nginx est exposé.
@@ -30,8 +33,22 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # volumes:
-    #   - ./flowmap/pelagia_trajectories.csv:/app/flowmap/pelagia_trajectories.csv:ro   # pour la fusion de graphes
+        restart: true   # si db est redémarrée, api l'est aussi (elle partage son réseau)
+    # Garde-fou : /api/health interroge la base ; l'API s'arrête d'elle-même si elle ne répond plus (voir watchdog
+    # dans backend/main.py) et « restart » la relance
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8001/api/health', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    mem_limit: 2g   # un calcul qui s'emballe est tué, il ne fait pas tomber la machine
+    # Trajectoires (3 Go, non versionnées) : volume Docker rempli une fois pour toutes, voir deploy/README.md
+    environment:
+      TRAJECTORIES_CSV: /traj/pelagia_trajectories.csv
+    volumes:
+      - trajectories:/traj:ro
+      - multi:/app/flowmap/pelagia_multi   # cache des flowmaps fusionnés : conservé entre les reconstructions
 
   web:
     build:
@@ -42,6 +59,18 @@ services:
       - "${WEB_PORT:-8080}:80"
     depends_on:
       - api
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    mem_limit: 256m
 
 volumes:
   dbdata:
+  trajectories:
+    name: meduses_trajectories
+    external: true
+  multi:
+    name: meduses_multi
+    external: true

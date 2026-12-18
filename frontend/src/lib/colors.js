@@ -61,7 +61,7 @@ export const flowGradient = () => gradient(flowTimeColor)
 export const candidateColor = weight => d3.interpolateBuGn(0.2 + 0.8 * Math.sqrt(weight))
 export const candidateGradient = () => gradient(candidateColor)
 
-const heatScale = d3.piecewise(d3.interpolateRgb, ['#f2bcd8', ...d3.schemePuBu[9].slice(2)])
+const heatScale = d3.piecewise(d3.interpolateRgb, d3.schemeBlues[9].slice(2))
 export const crossingHeatColor = t => heatScale(t)
 export const crossingHeatGradient = () => gradient(crossingHeatColor)
 

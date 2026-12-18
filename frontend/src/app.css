@@ -15,7 +15,7 @@
   --sea: #cfe3f1;
   --match-bg: #e8f0fe;
   --match-text: #31a5fa;
-  --nodata: #eeeeee;
+  --nodata: #ebf1f5;
   --flow-accent: #31a5fa;
   --blue: #31a5fa;
 }
@@ -46,6 +46,7 @@
 html, body {
   margin: 0;
   min-height: 100%;
+  overscroll-behavior: none;
 }
 
 body {

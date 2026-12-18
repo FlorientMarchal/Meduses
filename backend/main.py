@@ -41,21 +41,24 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 FLOWMAP_DIR = BASE_DIR / "flowmap"
 MULTI_DIR = FLOWMAP_DIR / "pelagia_multi"
 PIPELINE_SCRIPT = BASE_DIR / "flowpat_multi_obs_app" / "multi_obs.py"
-TRAJECTORIES_CSV = FLOWMAP_DIR / "pelagia_trajectories.csv"
+TRAJECTORIES_CSV = Path(os.environ.get("TRAJECTORIES_CSV", FLOWMAP_DIR / "pelagia_trajectories.csv"))
 
 GRAPHS_NAME = "v3"
 GRAPHS_DIR = FLOWMAP_DIR / f"pelagia_graphs_{GRAPHS_NAME}"
 MAX_MERGE = 300
+MERGE_TIMEOUT = 600  # secondes : au-delà, le calcul est tué
 MAX_JOBS = 4  # merges running or waiting at the same time
 
 data = None
 merge_jobs = {}
+merge_procs = {}  # key -> processus en cours, pour pouvoir l'arrêter
 jobs_lock = threading.Lock()
 compute_lock = threading.Lock()
 
 
 def query(sql, params=None):
-    conn = mysql.connector.connect(**db_config)
+    # timeouts : une base qui ne répond plus ne doit pas bloquer l'API indéfiniment
+    conn = mysql.connector.connect(**db_config, connection_timeout=10)
     try:
         cursor = conn.cursor()
         try:
@@ -341,6 +344,11 @@ def check_record(record):
         raise HTTPException(status_code=404, detail="flowmap inconnu")
 
 
+@app.get("/api/zones")
+def zones():
+    return json.loads((Path(__file__).parent / "zones.json").read_text())
+
+
 @app.get("/api/flowmaps")
 def flowmaps(ranges: str = "", species: str = ""):
     database = load_data()
@@ -537,9 +545,26 @@ def run_merge(key, records, radius, window):
                    "--bandwidth-km", f"{radius:g}", "--time-window", f"{window:g}"]
 
         with compute_lock:
-            done = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=1800)
-        if done.returncode != 0:
-            raise RuntimeError((done.stderr or done.stdout or "multi_obs.py a échoué").strip()[-300:])
+            with jobs_lock:
+                if merge_jobs.get(key, {}).get("status") == "stopped":
+                    return
+            proc = subprocess.Popen(command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            with jobs_lock:
+                merge_procs[key] = proc
+            try:
+                out, err = proc.communicate(timeout=MERGE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise RuntimeError("calcul trop long, arrêté")
+            finally:
+                with jobs_lock:
+                    merge_procs.pop(key, None)
+        if proc.returncode != 0:
+            with jobs_lock:
+                if merge_jobs.get(key, {}).get("status") == "stopped":
+                    return
+            raise RuntimeError((err or out or "multi_obs.py a échoué").strip()[-300:])
 
         target = MULTI_DIR / key
         target.mkdir(parents=True, exist_ok=True)
@@ -548,9 +573,33 @@ def run_merge(key, records, radius, window):
             merge_jobs.pop(key, None)
     except Exception as e:
         with jobs_lock:
-            merge_jobs[key] = {"status": "error", "message": str(e)}
+            if merge_jobs.get(key, {}).get("status") != "stopped":
+                merge_jobs[key] = {"status": "error", "message": str(e)}
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+@app.post("/api/stop")
+def stop_all():
+    """Bouton « Stop » : tue tous les calculs de fusion en cours ou en attente."""
+    with jobs_lock:
+        for key, job in merge_jobs.items():
+            if job["status"] == "running":
+                merge_jobs[key] = {"status": "stopped", "message": "arrêté"}
+        procs = list(merge_procs.values())
+    for proc in procs:
+        proc.kill()
+    return {"stopped": len(procs)}
+
+
+@app.get("/api/health")
+def health():
+    """Utilisé par Docker : échoue (503) si la base ne répond pas, ce qui déclenche un redémarrage."""
+    try:
+        query("SELECT 1")
+    except Exception:
+        raise HTTPException(status_code=503, detail="base de données injoignable")
+    return {"ok": True}
 
 
 def check_key(key):
@@ -578,7 +627,7 @@ def flowmap_merge(req: MergeRequest):
 
     with jobs_lock:
         job = merge_jobs.get(key)
-        if job is None or job["status"] == "error":
+        if job is None or job["status"] in ("error", "stopped"):
             if sum(1 for j in merge_jobs.values() if j["status"] == "running") >= MAX_JOBS:
                 raise HTTPException(status_code=429, detail="trop de calculs en cours, réessayez dans un moment")
             merge_jobs[key] = {"status": "running", "message": "", "started": time.time(), "estimate": 8 + 0.65 * len(records)}
@@ -610,4 +659,23 @@ def flowmap_merge_graph(key: str):
     return Response(path.read_bytes(), media_type="application/json")
 
 
+def watchdog():
+    """Si l'API ne répond plus 3 fois de suite (blocage, base injoignable), le processus s'arrête : Docker le relance."""
+    import urllib.request
+    time.sleep(60)
+    failures = 0
+    while True:
+        try:
+            urllib.request.urlopen("http://127.0.0.1:8001/api/health", timeout=15)
+            failures = 0
+        except Exception:
+            failures += 1
+            if failures >= 3:
+                print("watchdog : l'API ne répond plus, arrêt pour redémarrage", flush=True)
+                os._exit(1)
+        time.sleep(20)
+
+
 load_data()
+if os.environ.get("WATCHDOG", "1") == "1":
+    threading.Thread(target=watchdog, daemon=True).start()

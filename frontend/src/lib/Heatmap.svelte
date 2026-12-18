@@ -1,6 +1,7 @@
 <script>
   import * as d3 from 'd3'
   import { API_URL } from './config.js'
+  import { currentSignal } from './abort.js'
   import { heatCountScale, heatCountGradient } from './colors.js'
 
   const API = API_URL
@@ -16,13 +17,19 @@
   let counts = $state({})
   let yearCounts = $state({})
   let loaded = $state(false)
+  let tipWidth = $state(0)
+  // L'infobulle passe à gauche du curseur quand elle dépasserait le bord droit
+  function tipLeft(x) {
+    const room = box ? box.width : Infinity
+    return x + 12 + tipWidth > room ? Math.max(0, x - 12 - tipWidth) : x + 12
+  }
   let hoverYear = $state(null)
   let hoverMonth = $state(null)
 
   let monthMax = $state(0)
   let yearMax = $state(0)
-  let monthColor = $derived(heatCountScale(monthMax))
-  let yearColor = $derived(heatCountScale(yearMax))
+  let countMax = $derived(Math.max(monthMax, yearMax, 1))
+  let countColor = $derived(heatCountScale(countMax))
 
   let request = 0
 
@@ -37,7 +44,7 @@
     }
     let data
     try {
-      const response = await fetch(url)
+      const response = await fetch(url, { signal: currentSignal() })
       if (!response.ok) {
         throw new Error(`server error ${response.status}`)
       }
@@ -70,12 +77,12 @@
 
   function cellColor(year, month) {
     const count = counts[`${year}-${month}`]
-    return count ? monthColor(count) : 'var(--nodata)'
+    return count ? countColor(count) : 'var(--nodata)'
   }
 
   function yearCellColor(year) {
     const count = yearCounts[year]
-    return count ? yearColor(count) : 'var(--nodata)'
+    return count ? countColor(count) : 'var(--nodata)'
   }
 
   let anchorYear = $state(null)
@@ -332,13 +339,13 @@
     {/if}
   </svg>
   {#if tip}
-    <div class="tip" style="left: {tip.x + 12}px; top: {tip.y - 30}px">{tip.text}</div>
+    <div class="tip" bind:clientWidth={tipWidth} style="left: {tipLeft(tip.x)}px; top: {tip.y - 30}px">{tip.text}</div>
   {/if}
   <div class="legend">
     <span class="swatch"><i class="empty"></i>No data</span>
     <span>0</span>
     <div class="bar" style="background: {heatCountGradient()}"></div>
-    <span>{monthMax} obs. / month · {yearMax} obs. / year</span>
+    <span>{countMax} obs.</span>
   </div>
 </div>
 {:else}
@@ -350,6 +357,8 @@
     position: relative;
     contain: layout;
   }
+  svg rect:not(.band):not(.frame) { transition: fill-opacity 0.2s; }
+  svg:hover rect:not(.band):not(.frame) { fill-opacity: 1; }
   .tip {
     position: absolute;
     pointer-events: none;

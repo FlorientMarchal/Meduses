@@ -1,5 +1,20 @@
 # Mise en ligne / Deployment
 
+## Démarrage rapide sur un ordinateur
+
+1. Installer Docker Desktop. Récupérer le projet sans ligne de commande : sur la page GitHub du dépôt, bouton vert
+   **Code → Download ZIP**, puis décompresser (ou utiliser l'application GitHub Desktop).
+2. Le fichier des trajectoires (3,4 Go, hors git) est téléchargé automatiquement depuis le partage Seafile du LIRMM.
+   Pour l'éviter, le copier dans `flowmap/` : `pelagia_trajectories.csv`, ou sa version
+   compressée `pelagia_trajectories.csv.gz` (environ 0,5 Go : `gzip -k flowmap/pelagia_trajectories.csv`).
+   Il peut aussi se télécharger : `TRAJECTORIES_URL=https://… ./deploy/lancer.sh`.
+3. Double-cliquer sur `Lancer le site.command` (Mac) ou `Lancer le site.bat` (Windows), ou lancer `./deploy/lancer.sh`.
+   Le site s'ouvre sur http://localhost:8080.
+
+Le script crée les volumes Docker, charge les trajectoires une seule fois et lance le site. Les lancements suivants
+sont instantanés. Pour transférer les trajectoires : une release GitHub accepte des fichiers jusqu'à 2 Go (donc le
+`.csv.gz`), alors qu'un fichier normal du dépôt est limité à 100 Mo et que Git LFS gratuit ne donne que 1 Go.
+
 Le site complet (interface + API + base MySQL) se lance avec Docker, **sans modifier le code de l'application**.
 
 ```bash
@@ -8,6 +23,32 @@ docker compose up -d --build        # puis http://localhost:8080
 
 Le premier démarrage importe la base (`deploy/db/`) : compter 1 à 2 minutes. Port public : variable `WEB_PORT`
 (voir `.env.example`).
+
+## Garde-fous
+
+- Tous les services ont `restart: unless-stopped` et un `healthcheck` (visible avec `docker compose ps`).
+- L'API surveille elle-même `/api/health` (qui interroge la base) : après 3 échecs de suite, elle s'arrête et Docker la
+  relance. Désactivable avec `WATCHDOG=0`.
+- Mémoire limitée par service (`mem_limit`) : un calcul qui s'emballe est tué sans emporter la machine.
+- Une fusion de graphes est tuée après 10 minutes (`MERGE_TIMEOUT`). Le bouton « Stop » de l'interface annule les
+  requêtes en cours et appelle `POST /api/stop`, qui tue les calculs du serveur.
+
+## Trajectoires (fusion de graphes)
+
+`flowmap/pelagia_trajectories.csv` (3 Go) n'est pas dans l'image. Il est stocké dans le volume Docker
+`meduses_trajectories`, à remplir une fois (sans partage de dossier Docker Desktop) :
+
+```bash
+docker volume create meduses_trajectories
+docker create --name traj-loader -v meduses_trajectories:/data meduses-api
+docker cp flowmap/pelagia_trajectories.csv traj-loader:/data/pelagia_trajectories.csv
+docker rm traj-loader
+```
+
+Le cache des fusions (`flowmap/pelagia_multi/`) est dans le volume `meduses_multi`, rempli de la même façon
+(`docker cp flowmap/pelagia_multi/. loader:/data/` puis `chown -R app /data`) pour reprendre un cache existant.
+
+Sauvegarde du cache sur le disque (`flowmap/pelagia_multi/`, hors dépôt) : `./deploy/sauvegarde-cache.sh`.
 
 ## Architecture
 

@@ -13,6 +13,7 @@
   import { findCrossings } from './carte/crossings.js'
   import { drawCrossHeat } from './carte/density.js'
   import { createHistory, rememberStep as rememberInHistory, goBack, goForward, forgetSteps } from './carte/history.js'
+  import { currentSignal, abortAll } from './abort.js'
   import worldTopo from 'world-atlas/countries-10m.json'
   import coastUrl from '../assets/med-coast.json?url'
   import {
@@ -24,7 +25,7 @@
   const enc = encodeURIComponent
 
   async function getJson(url) {
-    const response = await fetch(url)
+    const response = await fetch(url, { signal: currentSignal() })
     if (!response.ok) {
       throw new Error(`server error ${response.status}`)
     }
@@ -42,12 +43,14 @@
     syncTransform = null,
     onzoomed = null,
     readonly = false,
+    wheelNeedsCtrl = false,
     title = '',
     showFlowNeighbors = false,
     dark = false,
     showCrossHeat = false,
     flowRadius = 20,
     flowWindow = 7,
+    flowOpacity = 1,
     selectionLabels = [],
     ranges = '',
     view = $bindable(null),
@@ -58,6 +61,10 @@
     flowAll = $bindable(false),
     flowBusy = $bindable(false),
     flowAllCount = $bindable(0),
+    flowMonthMax = $bindable(0),
+    splitMonths = false,
+    flowMonthCount = $bindable(0),
+    flowZone = $bindable(false),
     choiceList = $bindable([]),
     activeChoice = $bindable(-1),
     zoomed = $bindable(false),
@@ -132,11 +139,33 @@
     updateUndoButtons()
   }
 
+  // Bouton « Stop » : annule les requêtes en cours, arrête les calculs du serveur et vide la sélection
+  export function stopComputations() {
+    abortAll()
+    fetch(`${API}/stop`, { method: 'POST' }).catch(() => {})
+    clearFlowmap()
+    flowNotice = 'Computation stopped'
+  }
   export function exitFlowmap() {
     if (flowChain.length > 0) {
       rememberStep()
     }
+    lassoZone = null
+    flowZone = false
     clearFlowmap()
+  }
+  export function useZone(box) {
+    const [west, east, south, north] = box
+    lassoZone = [[west, north], [east, north], [east, south], [west, south]]
+    flowZone = true
+    if (!readonly && !editing) {
+      followZone(true)
+    }
+  }
+  export function clearZone() {
+    lassoZone = null
+    flowZone = false
+    flowNotice = ''
   }
   export function removeOne(record) {
     rememberStep()
@@ -190,6 +219,8 @@
     updateUndoButtons()
   }
   export function applySpecies(id) {
+    lassoZone = null
+    flowZone = false
     const before = loadChoicesSpecies()
     if (choices.length > 0 && before && before !== id) {
       clearChoices()
@@ -335,6 +366,9 @@
     const list = await getJson(`${API}/flowmaps?ranges=${enc(ranges)}&species=${enc(species)}`)
     flowByStation = new Map()
     flowTotal = list.length
+    const monthGroups = groupByMonth(list)
+    flowMonthMax = Math.max(0, ...monthGroups.map(group => group.length))
+    flowMonthCount = monthGroups.length
     for (const f of list) {
       if (!flowByStation.has(f.id)) {
         flowByStation.set(f.id, [])
@@ -343,7 +377,9 @@
     }
     const stillThere = [...flowByStation.values()].some(list => list.some(flow => flow.record === flowRecord))
     if (activeChoice < 0 && !readonly) {
-      if (flowAll && flowAllKind === 'month') {
+      if (lassoZone) {
+        followZone()
+      } else if (flowAll && flowAllKind === 'month') {
         showAllFlowmaps(undefined, 'month', false)
       } else if (flowAll || !stillThere) {
         clearFlowmap()
@@ -353,8 +389,106 @@
     drawPoints()
   }
 
-  async function showAllFlowmaps(items = [...flowByStation.values()].flat(), kind = 'month', userAction = true) {
-    if (items.length === 0 || items.length > MAX_ALL_FLOWMAPS) {
+  // Zone dessinée au lasso, gardée en longitude/latitude : quand la période change dans la heatmap,
+  // les flowmaps de la zone sont recalculées automatiquement
+  let lassoZone = null
+
+  function itemsInZone() {
+    const items = []
+    for (const list of flowByStation.values()) {
+      if (d3.polygonContains(lassoZone, [list[0].lon, list[0].lat])) {
+        items.push(...list)
+      }
+    }
+    return items
+  }
+
+  function followZone(fresh = false) {
+    const items = itemsInZone()
+    if (items.length === 0) {
+      clearFlowmap()
+      flowNotice = 'No flowmap in the zone for this period'
+    } else {
+      showAllFlowmaps(items, 'lasso', fresh, true)
+    }
+  }
+
+  let lastSplit = splitMonths
+  $effect(() => {
+    const split = splitMonths
+    untrack(() => {
+      if (split !== lastSplit && lassoZone && !readonly && !editing) {
+        followZone(false)
+      }
+      lastSplit = split
+    })
+  })
+
+  // Option « Split by month » : une sélection qui couvre plusieurs mois est découpée en un choix par mois
+  // au lieu d'une seule flowmap combinée
+  function groupByMonth(items) {
+    const groups = new Map()
+    for (const item of items) {
+      const month = typeof item.date === 'string' && /^\d{4}-\d{2}/.test(item.date) ? item.date.slice(0, 7) : 'none'
+      if (!groups.has(month)) {
+        groups.set(month, [])
+      }
+      groups.get(month).push(item)
+    }
+    return [...groups.entries()].sort((first, second) => first[0].localeCompare(second[0])).map(entry => entry[1])
+  }
+
+  const FULL_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+  const entryOf = item => ({ record: item.record, id: item.id, date: item.date, species: item.species, anchor: { lat: item.lat, lon: item.lon }, offset: 0 })
+
+  function splitByMonth(groups, kind) {
+    const made = []
+    for (const group of groups) {
+      const month = group[0].date?.slice(0, 7)
+      const period = month ? `${FULL_MONTHS[+month.slice(5, 7) - 1]} ${month.slice(0, 4)}` : 'No date'
+      const records = group.map(item => item.record).sort().join(',')
+      const existing = choices.find(choice => choice.all && choice.entries.map(entry => entry.record).sort().join(',') === records)
+      if (existing) {
+        existing.period = period
+        made.push(existing)
+        continue
+      }
+      const snapshot = { entries: group.map(entryOf), all: true, kind, period }
+      choices.push(snapshot)
+      made.push(snapshot)
+    }
+    sortChoices(choices)
+    syncChoices()
+    saveChoices(choices)
+    saveChoicesSpecies(species)
+    displayChoice(choices.indexOf(made[0]))
+    flowNotice = `${groups.length} months: one flowmap per month, saved in Choices`
+  }
+
+  async function showAllFlowmaps(items = [...flowByStation.values()].flat(), kind = 'month', userAction = true, auto = false) {
+    if (items.length === 0) {
+      return
+    }
+    const groups = splitMonths ? groupByMonth(items) : [items]
+    if (groups.some(group => group.length > MAX_ALL_FLOWMAPS)) {
+      if (auto) {
+        clearFlowmap()
+        flowNotice = `Too many flowmaps in the zone for this period (max ${MAX_ALL_FLOWMAPS}${splitMonths ? ' per month' : ''}): choose a shorter period${splitMonths ? '' : ' or tick Split by month'}`
+      }
+      return
+    }
+    if ((userAction || auto) && groups.length > 1) {
+      if (userAction) {
+        rememberStep()
+      }
+      splitByMonth(groups, kind)
+      return
+    }
+    if (items.length > MAX_ALL_FLOWMAPS) {
+      if (auto) {
+        clearFlowmap()
+        flowNotice = `Too many flowmaps in the zone for this period (max ${MAX_ALL_FLOWMAPS}): choose a shorter period or tick Split by month`
+      }
       return
     }
     if (userAction) {
@@ -638,7 +772,7 @@
     if (promise) {
       graphCache.delete(cacheKey)
     } else {
-      promise = fetch(`${API}/flowmap/${record}`).then(response => {
+      promise = fetch(`${API}/flowmap/${record}`, { signal: currentSignal() }).then(response => {
         if (!response.ok) {
           throw new Error(`flowmap ${record}: ${response.status}`)
         }
@@ -720,7 +854,7 @@
       return
     }
     switching = false
-    flowChain = entries.map((entry, position) => ({ ...entry, graph: graphs[position] }))
+    flowChain = entries.map((entry, position) => ({ ...entry, offset: entry.offset ?? 0, graph: graphs[position] }))
     flowAll = all
     flowAllKind = kind
     flowAllCount = flowChain.length
@@ -1173,7 +1307,7 @@
           + `<stop offset="0" stop-color="${stroke}"/><stop offset="1" stop-color="${endColor}"/></linearGradient>`)
         stroke = `url(#flow${number})`
       }
-      return `<path d="${line(flow.points.map(p => p.point))}" fill="none" stroke="${stroke}" stroke-width="${flow.weight}" stroke-opacity="${FLOW_OPACITY}"/>`
+      return `<path d="${line(flow.points.map(p => p.point))}" fill="none" stroke="${stroke}" stroke-width="${flow.weight}" stroke-opacity="${round(FLOW_OPACITY * flowOpacity * 100) / 100}"/>`
     })
     const defs = gradients.length > 0 ? `<defs>${gradients.join('')}</defs>` : ''
     return `<g transform="translate(${x}, ${y}) scale(${zoomChange})">${defs}${paths.join('')}</g>`
@@ -1185,7 +1319,8 @@
   async function fetchMerged(chain, request) {
     const records = chain.map(entry => entry.record)
     const post = await fetch(`${API}/flowmap-merge`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, radius: flowRadius, window: flowWindow })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, radius: flowRadius, window: flowWindow }),
+      signal: currentSignal()
     })
     if (!post.ok) {
       throw new Error((await post.json().catch(() => ({}))).detail || `server error ${post.status}`)
@@ -1194,7 +1329,7 @@
     let raw = mergedMemo.get(key)
     if (!raw) {
       for (;;) {
-        const statusResponse = await fetch(`${API}/flowmap-merge/${key}`)
+        const statusResponse = await fetch(`${API}/flowmap-merge/${key}`, { signal: currentSignal() })
         if (!statusResponse.ok) {
           throw new Error(statusResponse.status === 404 ? 'the computation was lost (server restarted?), try again' : `server error ${statusResponse.status}`)
         }
@@ -1277,12 +1412,10 @@
       } else {
         addFlowmaps(fresh)
       }
-    } else if (items.length === 0) {
-      flowNotice = 'No flowmap inside the lasso'
-    } else if (items.length > MAX_ALL_FLOWMAPS) {
-      flowNotice = `${items.length} flowmaps in the lasso: too many (max ${MAX_ALL_FLOWMAPS}), draw a smaller one`
     } else {
-      showAllFlowmaps(items, 'lasso')
+      lassoZone = polygon.map(([x, y]) => projection.invert([(x - transform.x) / transform.k, (y - transform.y) / transform.k]))
+      flowZone = true
+      followZone(true)
     }
   }
 
@@ -1517,7 +1650,7 @@
     flowCtx = flowCanvasEl.getContext('2d')
 
     zoom = d3.zoom()
-      .filter(event => !((event.shiftKey || lassoMode) && event.type !== 'wheel') && (!event.ctrlKey || event.type === 'wheel') && !event.button)
+      .filter(event => !(wheelNeedsCtrl && event.type === 'wheel' && !event.ctrlKey && !event.metaKey) && !((event.shiftKey || lassoMode) && event.type !== 'wheel') && (!event.ctrlKey || event.type === 'wheel') && !event.button)
       .scaleExtent([1, 256])
       .translateExtent([[0, 0], [width, height]])
       .on('zoom', event => {
@@ -1526,7 +1659,7 @@
         zoomed = transform.k !== 1 || transform.x !== 0 || transform.y !== 0
         lastZoomAt = performance.now()
         if (!applyingSync) {
-          onzoomed?.({ k: transform.k, x: transform.x, y: transform.y })
+          onzoomed?.(sharedView())
         }
         moveFlowmap()
         shiftCanvases()
@@ -1807,17 +1940,28 @@
     }
     loadPoints()
   }
+  // Vue partagée entre cartes de tailles différentes : centre géographique + échelle en pixels d'écran
+  function sharedView() {
+    const [cx, cy] = transform.invert([width / 2, height / 2])
+    const [lon, lat] = projection.invert([cx, cy])
+    return { lon, lat, zoom: transform.k * projection.scale() * scale }
+  }
+
   $effect(() => {
     const t = syncTransform
-    if (!t || !svg || !zoom) {
+    if (!t || !svg || !zoom || !projection) {
       return
     }
     untrack(() => {
-      if (Math.abs(t.k - transform.k) < 1e-6 && Math.abs(t.x - transform.x) < 0.5 && Math.abs(t.y - transform.y) < 0.5) {
+      const k = Math.min(256, Math.max(1, t.zoom / (projection.scale() * scale)))
+      const [px, py] = projection([t.lon, t.lat])
+      const x = width / 2 - k * px
+      const y = height / 2 - k * py
+      if (Math.abs(k - transform.k) < 1e-6 * k && Math.abs(x - transform.x) < 0.5 && Math.abs(y - transform.y) < 0.5) {
         return
       }
       applyingSync = true
-      try { svg.call(zoom.transform, d3.zoomIdentity.translate(t.x, t.y).scale(t.k)) } finally { applyingSync = false }
+      try { svg.call(zoom.transform, d3.zoomIdentity.translate(x, y).scale(k)) } finally { applyingSync = false }
     })
   })
 
@@ -1888,7 +2032,7 @@
 <div class="map-wrapper" class:lasso={lassoMode && !readonly}>
   <canvas bind:this={bgEl}></canvas>
   <svg bind:this={svgEl}></svg>
-  <canvas bind:this={flowCanvasEl} class="flow-canvas" style={showCrossHeat ? 'visibility: hidden;' : ''}></canvas>
+  <canvas bind:this={flowCanvasEl} class="flow-canvas" style="opacity: {flowOpacity};{showCrossHeat ? ' visibility: hidden;' : ''}"></canvas>
   <svg bind:this={analysisSvgEl} class="analysis-svg"></svg>
   <canvas bind:this={canvasEl}></canvas>
   {#if flowMenu}
@@ -1919,6 +2063,7 @@
   {#if blocked}<div class="veil" role="status"><div class="veil-box">
       <span class="spinner big"></span>
       Loading…
+      <button type="button" class="stop-btn" onclick={stopComputations}>Stop</button>
     </div></div>{/if}
   {#key theme}
   <div class="legends" class:right={legendSide === 'right'} class:blocked>
@@ -2079,6 +2224,7 @@
     font-weight: bold;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
   }
+  .stop-btn { pointer-events: auto; cursor: pointer; font: inherit; padding: 4px 12px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit; }
   .spinner.big { width: 22px; height: 22px; border-width: 3px; }
   .spinner {
     width: 12px;

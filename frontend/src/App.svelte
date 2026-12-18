@@ -18,12 +18,12 @@
   let exporting = $state(false)
   let exportTitle = $state(true)
   let exportError = $state('')
-  let exportBusy = $derived(exporting || (compare ? sides.some(side => paneBusy[side]) : (flowBusy || mapLoading)))
+  let exportBusy = $derived(exporting || (compare ? (loadingRows || sides.some(side => paneBusy[side])) : (flowBusy || mapLoading)))
   function exportTitleText() {
     if (compare) {
       const rows = []
-      for (let first = 0; first < sides.length; first += 2) {
-        rows.push(sides.slice(first, first + 2).map(side => `${side}: ${applied[side]?.label ?? 'none'}`).join('   |   '))
+      for (let first = 0; first < sides.length; first += columns) {
+        rows.push(sides.slice(first, first + columns).map(side => `${side}: ${applied[side]?.label ?? 'none'}`).join('   |   '))
       }
       return rows
     }
@@ -64,7 +64,7 @@
 
   function exportPanes() {
     const stage = document.querySelector('.stage').getBoundingClientRect()
-    const panes = sides.map((side, position) => {
+    const panes = sides.slice(0, mountedCount).map((side, position) => {
       const mapParts = paneRefs[side].exportMap(`p${position}-`)
       return {
         ...mapParts,
@@ -141,6 +141,7 @@
   let showCrossHeat = $state(false)
   let flowRadius = $state(20)
   let flowWindow = $state(2)
+  let flowOpacity = $state(1)
   let radiusShown = $state(20)
   let windowShown = $state(2)
   $effect(() => { radiusShown = flowRadius })
@@ -152,6 +153,21 @@
   const MAX_ALL = 300
   let flowBusy = $state(false)
   let flowAllCount = $state(0)
+  let flowMonthMax = $state(0)
+  let flowMonthCount = $state(0)
+  let flowZone = $state(false)
+  let zones = $state({})
+  let zoneName = $state('')
+  function chooseZone(name) {
+    zoneName = name
+    if (name !== '') {
+      carte.useZone(zones[name])
+    }
+  }
+  $effect(() => { if (!flowZone) { zoneName = '' } })
+  let splitMonths = $state(false)
+  let spansMonths = $derived(flowTotal > flowMonthMax)
+  let allLimit = $derived(splitMonths ? flowMonthMax : flowTotal)
   let flowNotice = $state('')
   let canUndo = $state(false)
   let canRedo = $state(false)
@@ -218,35 +234,84 @@
 
   let compare = $state(false)
   let lassoMode = $state(false)
-  const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F']
+  const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWX'.split('')
   const forEachLetter = value => Object.fromEntries(LETTERS.map(letter => [letter, value]))
   let sides = $state(['A', 'B'])
+  let columns = $state(2)
   let paneSource = $state(forEachLetter('period'))
   let applied = $state(forEachLetter(null))
   let paneBusy = $state(forEachLetter(false))
   let paneNotice = $state(forEachLetter(''))
   let paneRefs = $state({})
+  // Les cartes de comparaison sont créées ligne par ligne : la ligne suivante attend que la précédente ait fini de charger
+  let shownRows = $state(1)
+  let rowCount = $derived(Math.ceil(sides.length / columns))
+  let mountedCount = $derived(Math.min(rowCount, shownRows) * columns)
+  let loadingRows = $derived(compare && shownRows < rowCount)
+  $effect(() => {
+    if (!compare || shownRows >= rowCount) {
+      return
+    }
+    const busy = sides.slice(0, mountedCount).some(side => paneBusy[side])
+    if (busy) {
+      return
+    }
+    const timer = setTimeout(() => {
+      if (!sides.slice(0, mountedCount).some(side => paneBusy[side])) {
+        shownRows++
+      }
+    }, 300)
+    return () => clearTimeout(timer)
+  })
   const rangesOf = list => list.map(range => `${range.y1}-${range.y2}:${range.m1}-${range.m2}`).join(',')
-  let rowZoom = $state({})
+  // Fluidité : la carte qu'on manipule bouge seule en direct ; les autres suivent une fois le geste terminé,
+  // l'une après l'autre, pour ne pas tout redessiner en même temps
+  let lastZoom = $state(null)
+  let paneZoom = $state({})
+  let spreadTimers = []
+  function spreadZoom(from, transform) {
+    spreadTimers.forEach(clearTimeout)
+    spreadTimers = []
+    spreadTimers.push(setTimeout(() => {
+      lastZoom = transform
+      sides.filter(side => side !== from).forEach((side, order) => {
+        spreadTimers.push(setTimeout(() => { paneZoom[side] = transform }, order * 120))
+      })
+    }, 200))
+  }
 
   function addRow() {
     const free = LETTERS.filter(letter => !sides.includes(letter))
-    if (free.length >= 2) {
-      sides = [...sides, free[0], free[1]]
+    if (free.length >= columns) {
+      sides = [...sides, ...free.slice(0, columns)]
     }
+  }
+
+  function addColumn() {
+    const free = LETTERS.filter(letter => !sides.includes(letter))
+    const rowCount = sides.length / columns
+    if (free.length < rowCount) {
+      return
+    }
+    const next = []
+    for (let row = 0; row < rowCount; row++) {
+      next.push(...sides.slice(row * columns, (row + 1) * columns), free[row])
+    }
+    columns++
+    sides = next
   }
 
   function removeRow(firstSide) {
     const index = sides.indexOf(firstSide)
-    const rowSides = sides.slice(index, index + 2)
+    const rowSides = sides.slice(index, index + columns)
     sides = sides.filter(side => !rowSides.includes(side))
-    delete rowZoom[firstSide]
     for (const side of rowSides) {
       paneSource[side] = 'period'
       applied[side] = null
       paneNotice[side] = ''
     }
   }
+
   let view = $state(null)
 
   let leftEl
@@ -293,6 +358,7 @@
   })
 
   onMount(async () => {
+    fetch(`${API}/zones`).then(response => response.ok ? response.json() : {}).then(list => { zones = list }).catch(() => {})
     try {
       const response = await fetch(`${API}/years`)
       if (!response.ok) {
@@ -319,7 +385,7 @@
   let mapZoomed = $state(false)
   let canReset = $derived(
     compare || selections.length > 0 || speciesSearch !== '' || flowChainSize > 0 || flowAll || mapZoomed || choiceList.length > 0 ||
-    !showFlowNeighbors || showCrossHeat || flowRadius !== 20 || flowWindow !== 2
+    !showFlowNeighbors || showCrossHeat || flowRadius !== 20 || flowWindow !== 2 || flowOpacity !== 1
   )
 
   function resetAll() {
@@ -336,6 +402,7 @@
     showCrossHeat = false
     flowRadius = 20
     flowWindow = 2
+    flowOpacity = 1
     carte.resetView()
   }
 
@@ -358,16 +425,58 @@
     applied[side] = { source: { entries }, label: choiceText(choiceIndex) }
   }
 
+  let arrangeNotice = $state('')
+
+  // Une année par colonne, un mois par ligne : chaque choix daté est placé à son (mois, année)
+  function arrangeByYear() {
+    arrangeNotice = ''
+    const placed = []
+    choiceList.forEach((_, index) => {
+      const dates = (carte.getChoiceEntries(index) ?? []).map(entry => entry.date).filter(Boolean).sort()
+      if (dates.length > 0) {
+        placed.push({ index, year: +dates[0].slice(0, 4), month: +dates[0].slice(5, 7) })
+      }
+    })
+    if (placed.length === 0) {
+      arrangeNotice = 'No dated choice to arrange'
+      return
+    }
+    const years = [...new Set(placed.map(item => item.year))].sort()
+    const months = [...new Set(placed.map(item => item.month))].sort((a, b) => a - b)
+    if (years.length * months.length > LETTERS.length) {
+      arrangeNotice = `Too many maps (${years.length} years × ${months.length} months, max ${LETTERS.length})`
+      return
+    }
+    const next = LETTERS.slice(0, years.length * months.length)
+    for (const side of LETTERS) {
+      paneSource[side] = 'period'
+      applied[side] = null
+      paneNotice[side] = ''
+    }
+    for (const item of placed) {
+      const side = next[months.indexOf(item.month) * years.length + years.indexOf(item.year)]
+      paneSource[side] = `c${item.index}`
+      showSide(side)
+    }
+    columns = years.length
+    sides = next
+    lastZoom = null
+    paneZoom = {}
+  }
+
   $effect(() => {
     if (compare) {
       return
     }
     untrack(() => {
       sides = ['A', 'B']
+      columns = 2
+      shownRows = 1
       paneSource = forEachLetter('period')
       applied = forEachLetter(null)
       paneNotice = forEachLetter('')
-      rowZoom = {}
+      lastZoom = null
+    paneZoom = {}
     })
   })
 
@@ -494,6 +603,10 @@
           <input type="range" min="1" max="5" value={windowShown} style="--pct: {(windowShown - 1) / 4 * 100}%"
             oninput={e => windowShown = +e.currentTarget.value} onchange={e => flowWindow = +e.currentTarget.value} />
         </label>
+        <label>Flowmap opacity: {Math.round(flowOpacity * 100)} %
+          <input type="range" min="10" max="100" step="5" value={flowOpacity * 100} style="--pct: {(flowOpacity * 100 - 10) / 90 * 100}%"
+            oninput={e => flowOpacity = +e.currentTarget.value / 100} />
+        </label>
       </div>
       {#if showFlowNeighbors && !compare && (flowChainSize > 0 || flowAll)}
         <div class="flow-hint">
@@ -516,6 +629,17 @@
     <div class="flow-card">
        <fieldset class="rest">
         <section class="fsec">
+          {#if compare}
+            <div class="section-head"><h3>Compare</h3></div>
+            <div class="month-guide">
+              <span>Each map shows one of your saved choices. Pick the choice with the menu at the top of each map, or place them all at once:</span>
+              <button type="button" disabled={choiceList.length === 0} onclick={arrangeByYear}
+                title="One year per column, one month per row">⊞ One year per column</button>
+              <span>All maps move together: drag or zoom in one and the others follow. {sides.length / columns > 2 ? 'Ctrl or Cmd + wheel to zoom, the plain wheel scrolls the page.' : ''}</span>
+              {#if arrangeNotice}<span class="zone-warning">{arrangeNotice}</span>{/if}
+              {#if choiceList.length === 0}<span class="zone-warning">No saved choice yet: go to Select, pick flowmaps and press “Save as a choice”.</span>{/if}
+            </div>
+          {:else}
           <div class="section-head">
             <h3>Selection</h3>
             <div class="history">
@@ -527,19 +651,53 @@
               </button>
             </div>
           </div>
+          {#if flowZone}
+            <div class="month-guide zone-guide">
+              <strong>✎ Zone kept{zoneName ? `: ${zoneName}` : ''}</strong>
+              <span>Pick a period in the heatmap (for example one or two years: drag over several columns) and the flowmaps of this zone are recomputed automatically.</span>
+              {#if spansMonths}
+                <span class="zone-warning">This period covers {flowMonthCount} months: combining them into one flowmap is very slow and hard to read.</span>
+                <label class="split-months">
+                  <input type="checkbox" bind:checked={splitMonths} />
+                  <span>Split by month <small>One flowmap per month, saved in Choices.</small></span>
+                </label>
+              {/if}
+              <button type="button" onclick={() => carte.clearZone()}>Forget the zone</button>
+            </div>
+          {/if}
+          {#if Object.keys(zones).length > 0 && !(flowChainSize > 0 || flowAll)}
+            <label class="zone-pick" title="Predefined areas: pick one, then a year in the heatmap. Their yearly flowmaps are precomputed, so they appear quickly.">
+              Zone
+              <select value={zoneName} onchange={e => chooseZone(e.currentTarget.value)}>
+                <option value="">Draw with the lasso, or pick a zone…</option>
+                {#each Object.keys(zones) as name}<option value={name}>{name}</option>{/each}
+              </select>
+            </label>
+          {/if}
           {#if flowChainSize === 0 && !flowAll}
             <div class="flow-step"><span>{showFlowNeighbors ? `Click a station on the map` : 'Set Observations to Show, then click a station'}, or use the lasso to pick several.</span></div>
             <div class="tools-row">
-              <button type="button" class="all" disabled={flowTotal === 0 || flowTotal > MAX_ALL}
-                title={flowTotal > MAX_ALL ? `Select a shorter period in the heatmap (max ${MAX_ALL})` : ''}
+              <button type="button" class="all" disabled={flowTotal === 0 || allLimit > MAX_ALL}
+                title={allLimit > MAX_ALL ? `Select a shorter period in the heatmap (max ${MAX_ALL}${splitMonths ? ' per month' : ''})` : ''}
                 onclick={() => carte.showAll()}>
-                Show all {flowTotal}
+                {#if splitMonths && spansMonths}Show {flowMonthCount} months, one flowmap each{:else}Show all {flowTotal}{spansMonths ? ' together' : ''}{/if}
               </button>
               <button type="button" class:on={lassoMode} onclick={() => { lassoMode = !lassoMode }}
                 title="Click, then draw a loop on the map around the stations to select (Shift + drag also works)">{lassoMode ? '✎ Drawing… (Esc)' : '✎ Lasso'}</button>
             </div>
-            {#if flowTotal > MAX_ALL}
-              <div class="flow-hint">Too many: click a month in the heatmap to narrow down (max {MAX_ALL}).</div>
+            {#if spansMonths}
+              <div class="month-guide">
+                <strong>Your selection covers {flowMonthCount} months ({flowTotal} flowmaps).</strong>
+                <label class="split-months">
+                  <input type="checkbox" bind:checked={splitMonths} />
+                  <span>Split by month
+                    <small>{#if splitMonths}On: one flowmap per month. They are saved in Choices and you can show several side by side in Compare.{:else}Off: all months are drawn together in one combined flowmap. Tick to get one flowmap per month instead.{/if}</small>
+                  </span>
+                </label>
+              </div>
+            {/if}
+            {#if allLimit > MAX_ALL}
+              <div class="flow-hint">Too many{splitMonths ? ' in one month' : ''}: {spansMonths && !splitMonths ? 'tick “Split by month”, or ' : ''}click a month in the heatmap to narrow down (max {MAX_ALL}).</div>
             {/if}
           {:else if !flowAll && !(activeChoice >= 0 && !choiceModified)}
             <ul class="flow-items">
@@ -572,6 +730,7 @@
             {#if editing}
               <div class="flow-hint">Editing: click a station to add its flowmap (or remove it if it is already selected), <b class="keys">Shift + drag</b> adds several.</div>
             {/if}
+          {/if}
           {/if}
           <div class="choices-head">
             <h4>My choices</h4>
@@ -608,6 +767,7 @@
             </ul>
           {/if}
           {#if flowNotice}<div class="flow-hint">{flowNotice}</div>{/if}
+          {#if flowBusy || mapLoading}<button type="button" class="stop-all" onclick={() => carte.stopComputations()}>Stop all computations</button>{/if}
         </section>
 
        </fieldset>
@@ -630,30 +790,43 @@
 
   <main class="map-area" class:locked={!unlocked} inert={!unlocked} bind:this={mapEl}>
     {#if compare}
-      <div class="stage">
+      <div class="stage" class:scrolling={sides.length / columns > 2} style="--columns: {columns}">
         {#each sides as side, position (side)}
-          {@const isLeft = position % 2 === 0}
-          {@const rowFirstSide = sides[position - (position % 2)]}
+          {#if position >= mountedCount}
+            <div class="pane pending">Loading maps…</div>
+          {:else}
+          {@const isLeft = position % columns < columns / 2}
+          {@const startsRow = position % columns === 0}
           <div class="pane" class:waiting={paneSource[side] === 'period'}>
             <Carte bind:this={paneRefs[side]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide={isLeft ? 'left' : 'right'}
-              readonly {species} {ranges} bind:loading={paneBusy[side]}
-              {showCrossHeat} {showFlowNeighbors} {flowRadius} {flowWindow}
-              syncTransform={rowZoom[rowFirstSide] ?? null} onzoomed={transform => { rowZoom[rowFirstSide] = transform }} />
+              readonly wheelNeedsCtrl={sides.length / columns > 2} {species} {ranges} bind:loading={paneBusy[side]}
+              {showCrossHeat} {showFlowNeighbors} {flowRadius} {flowWindow} {flowOpacity}
+              syncTransform={paneZoom[side] ?? lastZoom} onzoomed={transform => spreadZoom(side, transform)} />
             <SideCard {side} onRight={!isLeft} centered={paneSource[side] === 'period'} bind:source={paneSource[side]} choices={choiceList}
               notice={paneNotice[side]} onshow={() => showSide(side)} />
-            {#if sides.length > 2 && isLeft}
-              <button type="button" class="remove-row" title="Remove this row of two maps" onclick={() => removeRow(side)}>× Remove row</button>
+            {#if sides.length > columns && startsRow}
+              <button type="button" class="remove-row" title="Remove this row of maps" onclick={() => removeRow(side)}>× Remove row</button>
             {/if}
           </div>
+          {/if}
         {/each}
-        <button type="button" class="add-pane" disabled={sides.length + 2 > LETTERS.length} onclick={addRow}
-          title="Add a new row of two maps, independent of the others">+ Add a row</button>
+        <div class="stage-actions">
+          {#if arrangeNotice}<span class="arrange-notice">{arrangeNotice}</span>{/if}
+          <button type="button" class="add-pane" disabled={choiceList.length === 0} onclick={arrangeByYear}
+            title="Place your saved choices automatically: one year per column, one month per row">⊞ One year per column</button>
+          <button type="button" class="add-pane" disabled={sides.length + columns > LETTERS.length} onclick={addRow}
+            title="Add a new row of maps">+ Add a row</button>
+        </div>
+        <button type="button" class="add-column" disabled={sides.length + sides.length / columns > LETTERS.length || columns >= 6} onclick={addColumn}
+          title="Add a new column of maps">+ Add a column</button>
+                <button type="button" class="add-column top" disabled={sides.length + sides.length / columns > LETTERS.length || columns >= 6} onclick={addColumn}
+          title="Add a new column of maps">+ Add a column</button>
       </div>
     {/if}
     <div class="pane" class:gone={compare}>
-    <Carte {dark} bind:lassoMode bind:this={carte} bind:view bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowAllCount
+    <Carte {dark} bind:lassoMode bind:this={carte} bind:view bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowAllCount bind:flowMonthMax bind:flowMonthCount bind:flowZone
       bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:blocked={mapBlocked} bind:editing bind:choiceModified bind:flowNotice bind:canUndo bind:canRedo
-      {species} {showFlowNeighbors} {showCrossHeat} {flowRadius} {flowWindow} {ranges} selectionLabels={selections.map(selectionLabel)} />
+      {species} {splitMonths} {showFlowNeighbors} {showCrossHeat} {flowRadius} {flowWindow} {flowOpacity} {ranges} selectionLabels={selections.map(selectionLabel)} />
     </div>
   </main>
 
@@ -752,11 +925,13 @@
   .locked { opacity: 0.4; filter: grayscale(1); cursor: not-allowed; }
   .start-hint { margin: 0.5rem 0; padding: 0.5rem 0.6rem; background: var(--card); border: 2px solid var(--flow-accent); font-size: 0.85rem; line-height: 1.3; }
   .start-hint.load-error { border-color: #e5484d; }
-  .left { grid-area: left; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+  .left { grid-area: left; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
   .map-area {
     grid-area: map;
     min-width: 0;
     min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .heatmap-area {
     grid-area: heatmap;
@@ -915,13 +1090,21 @@
   button.clear {
     margin-bottom: 0.5rem;
   }
-  .stage { position: relative; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); gap: 6px; width: 100%; height: 100%; }
+  .stage { position: relative; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 6px; width: 100%; height: 100%; }
+  .stage.scrolling { height: auto; min-height: 100%; grid-auto-rows: max(360px, 45vh); padding-bottom: 3.2rem; box-sizing: border-box; }
+  .add-column { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); width: auto; margin: 0; z-index: 10; padding: 0.45rem 1rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
+  .add-column.top { top: 10px; right: auto; left: 50%; transform: translateX(-50%); }
+  .add-column:hover:not(:disabled) { border-color: #31a5fa; }
+  .add-column:disabled { opacity: 0.5; cursor: default; }
   .remove-row { position: absolute; top: 10px; right: 10px; z-index: 10; width: auto; margin: 0; padding: 0.45rem 0.9rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
   .remove-row:hover { border-color: #31a5fa; }
-  .add-pane { position: absolute; bottom: 10px; width: auto; margin: 0; left: 50%; transform: translateX(-50%); z-index: 10; padding: 0.45rem 1rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
+  .stage-actions { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; gap: 0.5rem; align-items: center; }
+  .arrange-notice { background: var(--overlay-strong); color: var(--text); padding: 0.35rem 0.7rem; border-radius: 999px; font-size: 0.8rem; }
+  .add-pane { width: auto; margin: 0; padding: 0.45rem 1rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
   .add-pane:hover:not(:disabled) { border-color: #31a5fa; }
   .add-pane:disabled { opacity: 0.5; cursor: default; }
   .stage :global(.map-wrapper) { contain: none; min-height: 0; }
+  .pane.pending { display: flex; align-items: center; justify-content: center; opacity: 0.5; font-size: 0.9rem; background: var(--card); }
   .pane.waiting { opacity: 0.4; filter: grayscale(1); }
   .pane { width: 100%; height: 100%; min-width: 0; min-height: 0; position: relative; }
   .pane.gone { display: none; }
@@ -1074,6 +1257,15 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+  .stop-all { margin-top: 0.4rem; padding: 0.2rem 0.6rem; font: inherit; font-size: 0.75rem; cursor: pointer; border: 1px solid var(--faint); border-radius: 6px; background: transparent; color: inherit; }
+  .month-guide { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.82rem; padding: 0.5rem; border: 1px solid var(--border); border-left: 3px solid #31a5fa; border-radius: 8px; }
+  .zone-pick { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; }
+  .zone-pick select { width: 100%; }
+  .zone-warning { color: #f0a030; opacity: 1 !important; }
+  .month-guide > span { opacity: 0.8; }
+  .split-months { display: flex; gap: 0.5rem; align-items: flex-start; padding: 0.4rem 0.5rem; background: var(--card); border-radius: 8px; font-size: 0.85rem; cursor: pointer; }
+  .split-months input { margin-top: 0.2rem; }
+  .split-months small { display: block; opacity: 0.7; font-size: 0.78rem; margin-top: 0.15rem; }
   .flow-hint {
     margin-top: 0.3rem;
     font-size: 0.7rem;
