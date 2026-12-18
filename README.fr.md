@@ -19,9 +19,15 @@ Projet LIRMM / MARBEC.
   - **Select** : afficher une flowmap (clic sur une station), toutes celles d'une période, ou une sélection au lasso ;
     modifier la sélection (ajouter ou retirer des stations). Plusieurs flowmaps sont regroupées en une seule, calculée
     par le serveur et conservée dans `flowmap/pelagia_multi/`.
-  - **Compare** : des lignes de deux cartes côte à côte, chacune montrant un choix enregistré. Les deux cartes d'une
-    ligne zooment et se déplacent ensemble ; jusqu'à trois lignes, indépendantes les unes des autres (ajout et
-    suppression d'une ligne).
+  - **Compare** : une grille de cartes, chacune montrant un choix enregistré. On ajoute des lignes et des colonnes
+    (jusqu'à 24 cartes, la page défile au-delà de deux lignes) ; toutes les cartes zooment et se déplacent ensemble.
+    **One year per column** place les choix automatiquement (un mois par ligne). Les lignes se chargent l'une après
+    l'autre pour que le site reste fluide.
+- **Zones et mois** : une zone dessinée au lasso est conservée, et ses flowmaps suivent la période choisie dans la
+  heatmap. Des **zones** prédéfinies (régions côtières et îles, `backend/zones.json`) sont aussi proposées, avec leurs
+  fusions annuelles précalculées (`backend/precalcul_zones.py`). L'option **Split by month** transforme une sélection
+  sur plusieurs mois en un choix enregistré par mois, au lieu d'une seule flowmap fusionnée énorme.
+- **Curseur d'opacité** des flowmaps.
 - **Choix enregistrés** : nommés d'après leur mois et leur année et toujours triés par date, chacun avec la liste de
   ses observations (on peut en retirer). Stockés dans le navigateur (`localStorage`) et liés à l'espèce.
 - **Annuler / rétablir** (boutons flèches ou Ctrl + Z / Ctrl + Maj + Z) : revient en arrière dans les choix et dans la
@@ -35,13 +41,20 @@ Projet LIRMM / MARBEC.
 | Dossier | Contenu |
 |---|---|
 | `frontend/` | Interface : Svelte 5 + d3 + Vite. `src/App.svelte` (panneau et comparaison), `src/lib/Carte.svelte` (carte, flux, heatmap des croisements), `src/lib/exportMap.js` (export), `src/lib/colors.js` (palettes clair / sombre) |
-| `backend/` | API FastAPI (`main.py`) et script d'import des observations dans MySQL avec calcul des cellules H3 (`calcul_h3.py`) |
+| `backend/` | API FastAPI (`main.py`), script d'import des observations dans MySQL avec calcul des cellules H3 (`calcul_h3.py`), zones (`zones.json`) et leur précalcul (`precalcul_zones.py`) |
 | `flowmap/` | Bibliothèque `flowpat-layout` (calcul des flux dans le navigateur) et graphes précalculés `pelagia_graphs_v3/` (un JSON par observation). Non versionnés : `pelagia_trajectories.csv` (trajectoires, 3,4 Go) et `pelagia_multi/` (cache des flowmaps fusionnés, créé par le serveur) |
 | `flowpat_multi_obs_app/` | Pipeline Python (trajectoires → graphe) : regroupe plusieurs observations à la demande pour le serveur, et régénère les graphes individuels (`batch_single.py`) |
 | `data/` | Le fichier source des observations (`BD_Cnidaria_Ctenophora.csv`, non versionné) |
 | `deploy/` | Installation Docker (nginx + API + MySQL), voir `deploy/README.md` ; `docker-compose.yml` est à la racine |
+| `docs/` | Guide d'installation pour les utilisateurs (`installation.pdf`) |
 
-## Installation
+## Démarrage rapide (sans ligne de commande)
+
+Installer Docker Desktop, télécharger le projet (**Code → Download ZIP** sur GitHub), le décompresser, puis
+double-cliquer sur `Lancer le site.command` (Mac) ou `Lancer le site.bat` (Windows). Les trajectoires sont téléchargées
+au premier lancement et le site s'ouvre sur http://localhost:8080. Guide pas à pas : [docs/installation.pdf](docs/installation.pdf).
+
+## Installation pour le développement
 
 Prérequis : Python 3, Node.js, MySQL (par exemple via MAMP, port 8889).
 
@@ -77,16 +90,17 @@ npm run dev                        # http://localhost:5173
 
 ## Mise en ligne
 
-Une configuration Docker prête à l'emploi (nginx + API + MySQL) est fournie : `docker compose up -d --build`, puis
-http://localhost:8080. Voir [deploy/README.md](deploy/README.md).
+Une configuration Docker prête à l'emploi (nginx + API + MySQL) est fournie : `./deploy/lancer.sh` (ou les fichiers à
+double-cliquer ci-dessus), puis http://localhost:8080. Voir [deploy/README.md](deploy/README.md).
 
 ## Notes
 
 - Les flowmaps sont calculées dans le navigateur (Web Workers) à partir des graphes JSON : la première
   vue d'un mois entier peut prendre une vingtaine de secondes, ensuite le résultat est mis en cache.
 - Les graphes utilisés sont ceux de `flowmap/pelagia_graphs_v3/` (100 trajectoires par flowmap, jusqu'à 90 jours).
-- `flowmap/pelagia_trajectories.csv` (3,4 Go, trajectoires brutes servant à générer les graphes) n'est **pas** versionné
-  et n'est pas utilisé par le site.
+- `flowmap/pelagia_trajectories.csv` (3,4 Go, trajectoires brutes) n'est **pas** versionné. L'affichage des flowmaps
+  n'en a pas besoin, mais la fusion de plusieurs flowmaps oui : le script de lancement le télécharge une fois (voir
+  `deploy/README.md`).
 - Le site a besoin du backend et de MySQL : il ne peut pas être publié tel quel sur GitHub Pages (l'API est appelée
   sur `http://127.0.0.1:8001`).
 - Cette branche ne contient que ce que le site utilise. Le code complet, avec les options non affichées (hexagones,
