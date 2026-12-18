@@ -35,6 +35,7 @@
     left: auto;
     right: 10px;
   }
+  .card.centered.right { left: 50%; right: auto; }
   .row { display: block; }
   .row select {
     width: 100%;

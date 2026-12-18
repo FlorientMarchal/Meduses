@@ -791,7 +791,17 @@
 
   <main class="map-area" class:locked={!unlocked} inert={!unlocked} bind:this={mapEl}>
     {#if compare}
-      <div class="stage" class:scrolling={sides.length / columns > 2} style="--columns: {columns}">
+      <div class="compare" style="--stage-height: {sides.length / columns > 2 ? 'auto' : '100%'}">
+        <div class="stage-actions">
+          <button type="button" disabled={choiceList.length === 0} onclick={arrangeByYear}
+            title="Place your saved choices automatically: one year per column, one month per row">⊞ One year per column</button>
+          <button type="button" disabled={sides.length + columns > LETTERS.length} onclick={addRow}
+            title="Add a new row of maps">+ Add a row</button>
+          <button type="button" disabled={sides.length + sides.length / columns > LETTERS.length || columns >= 6} onclick={addColumn}
+            title="Add a new column of maps">+ Add a column</button>
+          {#if arrangeNotice}<span class="arrange-notice">{arrangeNotice}</span>{/if}
+        </div>
+        <div class="stage" class:scrolling={sides.length / columns > 2} style="--columns: {columns}">
         {#each sides as side, position (side)}
           {#if position >= mountedCount}
             <div class="pane pending">Loading maps…</div>
@@ -811,17 +821,11 @@
           </div>
           {/if}
         {/each}
+        </div>
         <div class="stage-actions">
-          {#if arrangeNotice}<span class="arrange-notice">{arrangeNotice}</span>{/if}
-          <button type="button" class="add-pane" disabled={choiceList.length === 0} onclick={arrangeByYear}
-            title="Place your saved choices automatically: one year per column, one month per row">⊞ One year per column</button>
-          <button type="button" class="add-pane" disabled={sides.length + columns > LETTERS.length} onclick={addRow}
+          <button type="button" disabled={sides.length + columns > LETTERS.length} onclick={addRow}
             title="Add a new row of maps">+ Add a row</button>
         </div>
-        <button type="button" class="add-column" disabled={sides.length + sides.length / columns > LETTERS.length || columns >= 6} onclick={addColumn}
-          title="Add a new column of maps">+ Add a column</button>
-                <button type="button" class="add-column top" disabled={sides.length + sides.length / columns > LETTERS.length || columns >= 6} onclick={addColumn}
-          title="Add a new column of maps">+ Add a column</button>
       </div>
     {/if}
     <div class="pane" class:gone={compare}>
@@ -850,6 +854,7 @@
     display: grid;
     height: 100vh;
     height: 100dvh;
+    overflow: hidden;   /* la heatmap repliée dépasse vers le bas : sans ça, la page entière défilait dans le vide */
     gap: 1rem;
     padding: 0.5rem 1rem;
     box-sizing: border-box;
@@ -1091,19 +1096,16 @@
   button.clear {
     margin-bottom: 0.5rem;
   }
-  .stage { position: relative; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 6px; width: 100%; height: 100%; }
-  .stage.scrolling { height: auto; min-height: 100%; grid-auto-rows: max(360px, 45vh); padding-bottom: 3.2rem; box-sizing: border-box; }
-  .add-column { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); width: auto; margin: 0; z-index: 10; padding: 0.45rem 1rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
-  .add-column.top { top: 10px; right: auto; left: 50%; transform: translateX(-50%); }
-  .add-column:hover:not(:disabled) { border-color: #31a5fa; }
-  .add-column:disabled { opacity: 0.5; cursor: default; }
+  .compare { display: flex; flex-direction: column; gap: 6px; width: 100%; height: var(--stage-height); min-height: 100%; }
+  .stage { position: relative; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 6px; width: 100%; flex: 1 1 auto; min-height: 0; }
+  .stage.scrolling { flex: none; grid-auto-rows: max(360px, 45vh); }
+  .stage-actions { display: flex; flex: none; gap: 0.5rem; align-items: center; justify-content: center; flex-wrap: wrap; }
+  .stage-actions button { width: auto; margin: 0; padding: 0.35rem 0.9rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; }
+  .stage-actions button:hover:not(:disabled) { border-color: #31a5fa; }
+  .stage-actions button:disabled { opacity: 0.5; cursor: default; }
+  .arrange-notice { background: var(--overlay-strong); color: var(--text); padding: 0.3rem 0.7rem; border-radius: 999px; font-size: 0.8rem; }
   .remove-row { position: absolute; top: 10px; right: 10px; z-index: 10; width: auto; margin: 0; padding: 0.45rem 0.9rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
   .remove-row:hover { border-color: #31a5fa; }
-  .stage-actions { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; gap: 0.5rem; align-items: center; }
-  .arrange-notice { background: var(--overlay-strong); color: var(--text); padding: 0.35rem 0.7rem; border-radius: 999px; font-size: 0.8rem; }
-  .add-pane { width: auto; margin: 0; padding: 0.45rem 1rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
-  .add-pane:hover:not(:disabled) { border-color: #31a5fa; }
-  .add-pane:disabled { opacity: 0.5; cursor: default; }
   .stage :global(.map-wrapper) { contain: none; min-height: 0; }
   .pane.pending { display: flex; align-items: center; justify-content: center; opacity: 0.5; font-size: 0.9rem; background: var(--card); }
   .pane.waiting { opacity: 0.4; filter: grayscale(1); }
@@ -1290,6 +1292,7 @@
   @media (max-width: 1000px) {
     .page {
       height: auto;
+      overflow: visible;
       grid-template-rows: auto auto auto auto;
       grid-template-columns: 2fr 1fr;
       grid-template-areas:
@@ -1304,6 +1307,7 @@
   @media (max-width: 600px) {
     .page {
       height: auto;
+      overflow: visible;
       grid-template-rows: auto auto auto auto;
       grid-template-columns: 1fr;
       grid-template-areas:
