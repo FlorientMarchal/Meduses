@@ -56,6 +56,7 @@
     syncTransform = null,
     onzoomed = null,
     ongesture = null,
+    zoneLabel = '',
     readonly = false,
     wheelNeedsCtrl = false,
     graphVersion = 'v5',
@@ -506,7 +507,7 @@
         made.push(existing)
         continue
       }
-      const snapshot = { entries: group.map(entryOf), all: true, kind, period }
+      const snapshot = { entries: group.map(entryOf), all: true, kind, period, zone: zoneLabel }
       choices.push(snapshot)
       made.push(snapshot)
     }
@@ -885,7 +886,7 @@
   sortChoices(choices)
 
   function syncChoices() {
-    choiceList = choices.map(choice => ({ name: choiceName(choice), count: choice.entries.length, kind: choice.all ? choice.kind : 'chain', period: choice.period }))
+    choiceList = choices.map(choice => ({ name: choiceName(choice), count: choice.entries.length, kind: choice.all ? choice.kind : 'chain', period: choice.period, zone: choice.zone ?? '' }))
   }
 
   function storeChoice(overwrite) {
@@ -894,7 +895,7 @@
     }
     const period = selectionLabels.length > 0 ? selectionLabels.join(' + ') : 'All dates'
     const entries = flowChain.map(entry => ({ record: entry.record, id: entry.id, date: entry.date, species: entry.species, anchor: entry.anchor, offset: entry.offset }))
-    const snapshot = { entries, all: flowAll, kind: flowAllKind, period }
+    const snapshot = { entries, all: flowAll, kind: flowAllKind, period, zone: zoneLabel }
     if (overwrite && activeChoice >= 0 && choices[activeChoice]) {
       choices[activeChoice] = snapshot
     } else {

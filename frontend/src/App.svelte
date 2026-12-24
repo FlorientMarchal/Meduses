@@ -374,6 +374,7 @@
       paneSource[side] = 'period'
       applied[side] = null
       paneNotice[side] = ''
+      delete emptySlots[side]
     }
   }
 
@@ -523,6 +524,8 @@
   }
 
   let arrangeNotice = $state('')
+  // Cases du « une année par colonne » où aucun choix n'existe (mois ou zone sans observation) : on l'écrit sur la carte
+  let emptySlots = $state({})
 
   // Une année par colonne, un mois par ligne : chaque choix daté est placé à son (mois, année)
   function arrangeByYear() {
@@ -550,6 +553,15 @@
       applied[side] = null
       paneNotice[side] = ''
     }
+    emptySlots = {}
+    const zonesOfChoices = [...new Set(placed.map(item => choiceList[item.index]?.zone ?? ''))]
+    const zoneText = zonesOfChoices.length === 1 && zonesOfChoices[0] !== '' ? zonesOfChoices[0] : (zoneName || (flowZone ? 'the selected zone' : ''))
+    const where = zoneText ? `${zoneText}, ` : ''
+    months.forEach((month, row) => years.forEach((year, column) => {
+      if (!placed.some(item => item.month === month && item.year === year)) {
+        emptySlots[next[row * years.length + column]] = `${where}${MONTHS[month - 1]} ${year}`
+      }
+    }))
     for (const item of placed) {
       const side = next[months.indexOf(item.month) * years.length + years.indexOf(item.year)]
       paneSource[side] = `c${item.index}`
@@ -572,6 +584,7 @@
       paneSource = forEachLetter('period')
       applied = forEachLetter(null)
       paneNotice = forEachLetter('')
+      emptySlots = {}
       lastZoom = null
     paneZoom = {}
     })
@@ -907,7 +920,7 @@
           {:else}
           {@const isLeft = position % columns < columns / 2}
           {@const startsRow = position % columns === 0}
-          <div class="pane" class:waiting={paneSource[side] === 'period'}>
+          <div class="pane" class:waiting={paneSource[side] === 'period'} class:empty-slot={!!emptySlots[side] && paneSource[side] === 'period'}>
             <svelte:boundary onerror={e => console.error('pane', e)}>
             <Carte bind:this={paneRefs[side]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide="left"
               readonly wheelNeedsCtrl={sides.length / columns > 2} {species} {ranges} bind:loading={paneBusy[side]}
@@ -917,6 +930,9 @@
                 <div class="pane-failed"><p>This map could not be displayed.</p><button onclick={reset}>Retry</button></div>
               {/snippet}
             </svelte:boundary>
+            {#if emptySlots[side] && paneSource[side] === 'period'}
+              <div class="pane-empty">No observations in {emptySlots[side]}</div>
+            {/if}
             <SideCard {side} onRight={!isLeft} centered={paneSource[side] === 'period'} bind:source={paneSource[side]} choices={choiceList}
               notice={paneNotice[side]} onshow={() => showSide(side)} />
             {#if sides.length > columns && startsRow}
@@ -934,7 +950,7 @@
     {/if}
     <div class="pane" class:gone={compare}>
     <svelte:boundary onerror={e => console.error('map', e)}>
-    <Carte {dark} bind:lassoMode bind:this={carte} bind:view bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowAllCount bind:flowMonthMax bind:flowMonthCount bind:flowZone
+    <Carte {dark} zoneLabel={zoneName || (flowZone ? 'the selected zone' : '')} bind:lassoMode bind:this={carte} bind:view bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowAllCount bind:flowMonthMax bind:flowMonthCount bind:flowZone
       bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:blocked={mapBlocked} bind:editing bind:choiceModified bind:flowNotice bind:canUndo bind:canRedo
       {species} {splitMonths} {showFlowNeighbors} {showCrossHeat} {flowRadius} {flowWindow} {flowOpacity} {ranges} selectionLabels={selections.map(selectionLabel)} />
       {#snippet failed(error, reset)}
@@ -1219,6 +1235,7 @@
   .stage :global(.map-wrapper) { contain: none; min-height: 0; }
   .pane.pending { display: flex; align-items: center; justify-content: center; opacity: 0.5; font-size: 0.9rem; background: var(--card); }
   .pane.waiting { opacity: 0.4; filter: grayscale(1); }
+  .pane.waiting.empty-slot { opacity: 0.75; }
   .pane { width: 100%; height: 100%; min-width: 0; min-height: 0; position: relative; }
   .pane.gone { display: none; }
   fieldset.rest { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 0.3rem; }
@@ -1430,4 +1447,5 @@
   }
   .pane-failed { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; height:100%; min-height:160px; font-size:13px; opacity:.8 }
   .offline { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 1000; padding: 6px 16px; border-radius: 0 0 8px 8px; background: #b3261e; color: #fff; font-size: 13px }
+  .pane-empty { position: absolute; left: 50%; top: 66%; transform: translateX(-50%); z-index: 3; padding: 6px 14px; border-radius: 999px; background: #1c2837; color: #f1f5fa; font-weight: 600; font-size: 13px; pointer-events: none; white-space: nowrap }
 </style>
