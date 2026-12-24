@@ -1,5 +1,29 @@
-fastapi
-uvicorn[standard]
-mysql-connector-python
-h3
-pydantic
+# Versions exactes de l'image qui tourne (testées ensemble) : sans elles, une reconstruction installerait sans prévenir
+# des versions plus récentes, peut-être incompatibles. Pour mettre à jour : retirer les numéros, reconstruire, tester
+# le site, puis relever les versions installées (pip freeze dans le conteneur api).
+
+# Dépendances directes
+fastapi==0.168.4
+uvicorn[standard]==0.58.0
+mysql-connector-python==26.10.0
+h3==4.5.1
+pydantic==2.14.4
+
+# Leurs dépendances
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+h11==0.16.0
+httptools==0.9.0
+idna==3.22
+opentelemetry-api==1.46.2
+pydantic-core==2.50.5
+python-dotenv==1.2.4
+pyyaml==6.0.5
+starlette==1.11.2
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+uvloop==0.24.0
+watchfiles==1.3.0
+websockets==17.4

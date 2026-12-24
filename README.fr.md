@@ -20,9 +20,11 @@ Projet LIRMM / MARBEC.
     modifier la sélection (ajouter ou retirer des stations). Plusieurs flowmaps sont regroupées en une seule, calculée
     par le serveur et conservée dans `flowmap/pelagia_multi/`.
   - **Compare** : une grille de cartes, chacune montrant un choix enregistré. On ajoute des lignes et des colonnes
-    (jusqu'à 24 cartes, la page défile au-delà de deux lignes) ; toutes les cartes zooment et se déplacent ensemble.
+    (jusqu'à 36 cartes, la page défile au-delà de deux lignes) ; toutes les cartes zooment et se déplacent ensemble.
     **One year per column** place les choix automatiquement (un mois par ligne). Les lignes se chargent l'une après
-    l'autre pour que le site reste fluide.
+    l'autre pour que le site reste fluide. Chaque carte chargée garde son graphe en mémoire (50 à 80 Mo) :
+    au-delà de 24 cartes la page demande confirmation, et les cartes qui ne tiennent pas (plus de 36, ou en
+    cas de refus) sont affichées en grisé au lieu d'être chargées.
 - **Zones et mois** : une zone dessinée au lasso est conservée, et ses flowmaps suivent la période choisie dans la
   heatmap. Des **zones** prédéfinies (régions côtières et îles, `backend/zones.json`) sont aussi proposées, avec leurs
   fusions annuelles précalculées (`backend/precalcul_zones.py`). L'option **Split by month** transforme une sélection

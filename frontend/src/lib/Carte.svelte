@@ -158,10 +158,30 @@
 
   // Bouton « Stop » : annule les requêtes en cours, arrête les calculs du serveur et vide la sélection
   export function stopComputations() {
+    const keys = mergeKeys()
     abortAll()
-    fetch(`${API}/stop`, { method: 'POST' }).catch(() => {})
+    stopServerMerges(keys)
     clearFlowmap()
     flowNotice = 'Computation stopped'
+  }
+  // Fusions que cette carte attend du serveur : « Stop » n'arrête que celles-là, jamais les calculs des autres visiteurs
+  const pendingMerges = new Map()  // clé de la fusion -> nombre d'attentes en cours (deux affichages peuvent attendre la même)
+  const startWaiting = key => pendingMerges.set(key, (pendingMerges.get(key) ?? 0) + 1)
+  function stopWaiting(key) {
+    const left = (pendingMerges.get(key) ?? 1) - 1
+    if (left > 0) {
+      pendingMerges.set(key, left)
+    } else {
+      pendingMerges.delete(key)
+    }
+  }
+  export function mergeKeys() {
+    return [...pendingMerges.keys()]
+  }
+  export function stopServerMerges(keys) {
+    if (keys.length > 0) {
+      fetch(`${API}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keys }) }).catch(() => {})
+    }
   }
   export function exitFlowmap() {
     if (flowChain.length > 0) {
@@ -1466,6 +1486,15 @@
     if (postStatus === 'running') {
       flowNotice = 'Computing the merged flowmap…'
     }
+    startWaiting(key)
+    try {
+      return await waitMerged(key, chain, request)
+    } finally {
+      stopWaiting(key)
+    }
+  }
+
+  async function waitMerged(key, chain, request) {
     let raw = mergedMemo.get(key)
     if (!raw) {
       for (;;) {
@@ -1482,6 +1511,9 @@
         }
         if (status.status === 'error') {
           throw new Error(status.message || 'computation failed')
+        }
+        if (status.status === 'stopped') {  // arrêtée (par « Stop » d'une autre fenêtre) : sans cela, on attendait indéfiniment
+          throw new Error('the computation was stopped')
         }
         await new Promise(resolve => setTimeout(resolve, 1000))
       }

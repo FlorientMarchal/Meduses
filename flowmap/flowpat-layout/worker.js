@@ -18,6 +18,7 @@ import {
 import {
   getChildrenById,
   // getNodeById,
+  findNodeById,
   getParentsById,
 } from './utils/graphUtils.js';
 
@@ -128,7 +129,7 @@ function createParentControlPoints(node, nodes, parents, flow){
   controlPoints.forEach((cp, i) => {
     let distanceFactor = DISTANCE /2 * (1 + (maxAngle - angles[i]) / angleRange); // closer to flow direction => larger distance
     let parentId = cp.parentId;
-    let parent = nodes.find(n => n.id === parentId);
+    let parent = findNodeById(nodes, parentId);
     let cpDistance = getAbsoluteDistanceBetweenTwoPoints([cp.anchorPoint.point[0], cp.anchorPoint.point[1]], [parent.lon, parent.lat])*distanceFactor;
     cp.point = placePointOnVector(cp.anchorPoint.point, invertedFlow, cpDistance);
     cp.defaultPoint = placePointOnVector(cp.anchorPoint.point, invertedFlow, cpDistance);
@@ -211,7 +212,7 @@ function createChildControlPoints(node, nodes, children, flow){
     let distanceFactor = DISTANCE /2 * (1.5 + (maxAngle - angles[i]) / angleRange); // closer to flow direction => larger distance
     // Re-compute distance between node and child for control point placement
     let childId = cp.childId;
-    let child = nodes.find(n => n.id === childId);
+    let child = findNodeById(nodes, childId);
     let cpDistance = getAbsoluteDistanceBetweenTwoPoints(cp.anchorPoint.point, [child.lon, child.lat])*distanceFactor;
     cp.point = placePointOnVector(cp.anchorPoint.point, flow, cpDistance);
     cp.distanceFactor = distanceFactor;

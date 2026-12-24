@@ -33,8 +33,22 @@ Le premier démarrage importe la base (`deploy/db/`) : compter 1 à 2 minutes. P
 - L'API surveille elle-même `/api/health` (qui interroge la base) : après 3 échecs de suite, elle s'arrête et Docker la
   relance. Désactivable avec `WATCHDOG=0`.
 - Mémoire limitée par service (`mem_limit`) : un calcul qui s'emballe est tué sans emporter la machine.
-- Une fusion de graphes est tuée après 10 minutes (`MERGE_TIMEOUT`). Le bouton « Stop » de l'interface annule les
-  requêtes en cours et appelle `POST /api/stop`, qui tue les calculs du serveur.
+- Les calculs lourds de l'API (lots de graphes, « possible matches », estimation de la mémoire d'une fusion) passent par
+  des files bornées. Quand elles sont pleines, l'API répond `503` avec `Retry-After: 5` au lieu de se bloquer, et
+  `/api/health` continue de répondre. Réglage : `HEAVY_SLOTS` (calculs de « possible matches » en parallèle, 4 par défaut)
+  et `HEAVY_QUEUE` (requêtes en attente, 128 par défaut).
+- Une zone trop grande pour `/api/stations` ou `/api/calendar` est refusée (`400`) avant tout calcul, de même qu'une fusion
+  dont l'estimation de mémoire est énorme (plus de 150 Go, `422`).
+- Une fusion de graphes est tuée après 30 minutes (`MERGE_TIMEOUT`). Le bouton « Stop » de l'interface annule les
+  requêtes en cours et appelle `POST /api/stop` avec les identifiants des fusions lancées depuis la page : seules celles-là
+  sont arrêtées (un appel sans identifiant ne fait rien).
+- Le cache des fusions est nettoyé toutes les 10 minutes : calculs abandonnés (`.work`) et échecs mémorisés (`.failed`) trop
+  anciens, dossiers vides.
+- nginx résout le nom `db` à chaque requête : recréer le conteneur `db` ne demande plus de redémarrer `web`.
+- Journaux Docker limités à 3 fichiers de 10 Mo par service, et `no-new-privileges` sur `api` et `web`.
+- Les versions des dépendances sont figées (`deploy/requirements.txt` et `deploy/constraints-merge.txt`) : une
+  reconstruction redonne la pile qui a été testée. Pour les mettre à jour, retirer les numéros, reconstruire, tester le site,
+  puis relever les versions installées (`docker compose exec api pip freeze`).
 
 ## Trajectoires (fusion de graphes)
 
@@ -93,6 +107,7 @@ de `web` est exposé.
   dans `docker-compose.yml`, et donner la même valeur à `DB_PASSWORD` dans l'environnement du service `api`. La base
   n'est pas exposée hors du réseau Docker, mais ne publiez jamais le port 8889.
 - **Fusion de graphes** (`POST /api/flowmap-merge`) : nécessite `data/pelagia_sample100.parquet` (0,6 Go, non versionné)
-  et les dépendances scientifiques. Décommenter le volume dans `docker-compose.yml` et construire avec
-  `docker compose build --build-arg WITH_MERGE=1 api`. Sans cela, le reste du site fonctionne et la fusion renvoie une erreur.
+  et les dépendances scientifiques. Le volume `meduses_trajectories` est déjà branché dans `docker-compose.yml` et l'image
+  est construite avec `WITH_MERGE=1` (voir « Trajectoires »). Sans le fichier, le reste du site fonctionne et la fusion
+  renvoie une erreur.
 - Les graphes `flowmap/pelagia_graphs_v5` sont inclus dans l'image `api`.

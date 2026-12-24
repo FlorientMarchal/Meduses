@@ -7,7 +7,8 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 #   docker compose build --build-arg WITH_MERGE=1 api
 ARG WITH_MERGE=0
 COPY flowpat_multi_obs_app/requirements.txt /tmp/requirements-merge.txt
-RUN if [ "$WITH_MERGE" = "1" ]; then pip install --no-cache-dir -r /tmp/requirements-merge.txt; fi
+COPY deploy/constraints-merge.txt /tmp/constraints-merge.txt
+RUN if [ "$WITH_MERGE" = "1" ]; then pip install --no-cache-dir -r /tmp/requirements-merge.txt -c /tmp/constraints-merge.txt; fi
 COPY backend backend
 COPY flowpat_multi_obs_app flowpat_multi_obs_app
 COPY flowmap/pelagia_graphs_v5 flowmap/pelagia_graphs_v5

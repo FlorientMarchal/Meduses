@@ -235,8 +235,21 @@
 
   let compare = $state(false)
   let lassoMode = $state(false)
-  const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWX'.split('')
+  // Une carte chargée garde son graphe en mémoire : 50 à 80 Mo selon le mois (mesuré sur 24 à 36 cartes). Au-delà de
+  // SAFE_MAPS cartes, le navigateur demande confirmation ; MAX_MAPS est le plus qu'on charge en même temps. Les cases en
+  // trop de « One year per column » sont grisées au lieu d'être refusées.
+  const SAFE_MAPS = 24
+  const MAX_MAPS = 36
+  const MAX_CELLS = 120
+  // A à Z, puis AA, AB… : une étiquette par carte
+  const LETTERS = Array.from({ length: MAX_MAPS }, (_, index) => (index >= 26 ? 'A' : '') + String.fromCharCode(65 + (index % 26)))
   const forEachLetter = value => Object.fromEntries(LETTERS.map(letter => [letter, value]))
+  // Mémoire approximative du navigateur pour `count` cartes chargées, au pic du chargement (mesuré : 4,4 à 5,3 Go de 24 à 36
+  // cartes ; on ne l'affiche qu'au-delà de SAFE_MAPS)
+  const memoryGb = count => Math.max(5, Math.round(2 + 0.09 * count))
+  function confirmMaps(question) {
+    return window.confirm(`${question}\n\nEach loaded map keeps its graph in memory (50 to 80 MB). A browser tab can crash on a computer with little memory.`)
+  }
   let sides = $state(['A', 'B'])
   let columns = $state(2)
   let paneSource = $state(forEachLetter('period'))
@@ -295,7 +308,11 @@
   // qui n'ont pas fini (les cartes déjà chargées restent)
   let compareBusy = $derived(compare && (loadingRows || sides.some(side => paneBusy[side])))
   function stopCompare() {
-    fetch(`${API}/stop`, { method: 'POST' }).catch(() => {})
+    // Seules les fusions attendues par les cartes de cette page sont arrêtées, jamais celles des autres visiteurs
+    const keys = sides.flatMap((side, position) => position < mountedCount ? (paneRefs[side]?.mergeKeys() ?? []) : [])
+    if (keys.length > 0) {
+      fetch(`${API}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keys }) }).catch(() => {})
+    }
     sides.forEach((side, position) => {
       const mounted = position < mountedCount
       if (mounted && !paneBusy[side]) {
@@ -345,9 +362,17 @@
     }, 200))
   }
 
+  // Au-delà de SAFE_MAPS cartes, on demande une fois (tant qu'on reste au-dessus, on ne redemande pas)
+  function allowMaps(count) {
+    if (count <= SAFE_MAPS || sides.length > SAFE_MAPS) {
+      return true
+    }
+    return confirmMaps(`${count} maps need a lot of memory: up to about ${memoryGb(count)} GB for this page. Add them anyway?`)
+  }
+
   function addRow() {
     const free = LETTERS.filter(letter => !sides.includes(letter))
-    if (free.length >= columns) {
+    if (free.length >= columns && allowMaps(sides.length + columns)) {
       sides = [...sides, ...free.slice(0, columns)]
     }
   }
@@ -355,7 +380,7 @@
   function addColumn() {
     const free = LETTERS.filter(letter => !sides.includes(letter))
     const rowCount = sides.length / columns
-    if (free.length < rowCount) {
+    if (free.length < rowCount || !allowMaps(sides.length + rowCount)) {
       return
     }
     const next = []
@@ -526,6 +551,9 @@
   let arrangeNotice = $state('')
   // Cases du « une année par colonne » où aucun choix n'existe (mois ou zone sans observation) : on l'écrit sur la carte
   let emptySlots = $state({})
+  // Cases qu'on n'a pas chargées faute de place (trop de cartes) : affichées grisées, à la suite des cartes
+  let greyedCells = $state([])
+  let gridRows = $derived((sides.length + greyedCells.length) / columns)
 
   // Une année par colonne, un mois par ligne : chaque choix daté est placé à son (mois, année)
   function arrangeByYear() {
@@ -543,11 +571,25 @@
     }
     const years = [...new Set(placed.map(item => item.year))].sort()
     const months = [...new Set(placed.map(item => item.month))].sort((a, b) => a - b)
-    if (years.length * months.length > LETTERS.length) {
-      arrangeNotice = `Too many maps (${years.length} years × ${months.length} months, max ${LETTERS.length})`
+    const cells = years.length * months.length
+    if (cells > MAX_CELLS) {
+      arrangeNotice = `Too many maps (${years.length} years × ${months.length} months, max ${MAX_CELLS})`
       return
     }
-    const next = LETTERS.slice(0, years.length * months.length)
+    // Les cartes sont chargées par lignes entières ; les cases en trop sont grisées. Au-delà de SAFE_MAPS cartes, on demande
+    // confirmation : si c'est refusé, seules SAFE_MAPS cartes sont chargées, mais la grille entière reste visible.
+    const wholeRows = count => count < cells && count >= years.length ? count - (count % years.length) : count
+    const safe = wholeRows(SAFE_MAPS)
+    let loaded = wholeRows(Math.min(cells, MAX_MAPS))
+    if (loaded > safe) {
+      const heavy = `${loaded} maps need a lot of memory: up to about ${memoryGb(loaded)} GB for this page.`
+      const intro = cells > loaded ? `${cells} maps are too many to load at once. ${heavy}` : heavy
+      const ok = cells > loaded ? `OK loads ${loaded} maps and greys out the ${cells - loaded} others.` : `OK loads all ${loaded} maps.`
+      if (!confirmMaps(`${intro}\n\n${ok} Cancel loads only ${safe} and greys out the ${cells - safe} others.`)) {
+        loaded = safe
+      }
+    }
+    const next = LETTERS.slice(0, loaded)
     for (const side of LETTERS) {
       paneSource[side] = 'period'
       applied[side] = null
@@ -558,14 +600,27 @@
     const zoneText = zonesOfChoices.length === 1 && zonesOfChoices[0] !== '' ? zonesOfChoices[0] : (zoneName || (flowZone ? 'the selected zone' : ''))
     const where = zoneText ? `${zoneText}, ` : ''
     months.forEach((month, row) => years.forEach((year, column) => {
-      if (!placed.some(item => item.month === month && item.year === year)) {
-        emptySlots[next[row * years.length + column]] = `${where}${MONTHS[month - 1]} ${year}`
+      const index = row * years.length + column
+      if (index < loaded && !placed.some(item => item.month === month && item.year === year)) {
+        emptySlots[next[index]] = `${where}${MONTHS[month - 1]} ${year}`
       }
     }))
     for (const item of placed) {
-      const side = next[months.indexOf(item.month) * years.length + years.indexOf(item.year)]
-      paneSource[side] = `c${item.index}`
-      showSide(side)
+      const index = months.indexOf(item.month) * years.length + years.indexOf(item.year)
+      if (index < loaded) {
+        paneSource[next[index]] = `c${item.index}`
+        showSide(next[index])
+      }
+    }
+    const greyed = []
+    for (let index = loaded; index < cells; index++) {
+      const month = months[Math.floor(index / years.length)]
+      const year = years[index % years.length]
+      greyed.push({ label: `${MONTHS[month - 1]} ${year}`, empty: !placed.some(item => item.month === month && item.year === year) })
+    }
+    greyedCells = greyed
+    if (greyed.length > 0) {
+      arrangeNotice = `Showing ${loaded} of ${cells} maps: the ${greyed.length} others are greyed out to save memory`
     }
     columns = years.length
     sides = next
@@ -585,6 +640,7 @@
       applied = forEachLetter(null)
       paneNotice = forEachLetter('')
       emptySlots = {}
+      greyedCells = []
       lastZoom = null
     paneZoom = {}
     })
@@ -639,8 +695,8 @@
     <h1>Jellyfish Dynamics</h1>
     <div class="logos">
       <AboutModal />
-      <img src={lirmmLogo} alt="LIRMM" />
-      <img src={marbecLogo} alt="MARBEC" class="marbec" />
+      <img src={lirmmLogo} alt="LIRMM" width="480" height="171" />
+      <img src={marbecLogo} alt="MARBEC" class="marbec" width="420" height="258" />
     </div>
   </header>
 
@@ -746,7 +802,7 @@
               <span>Each map shows one of your saved choices. Pick the choice with the menu at the top of each map, or place them all at once:</span>
               <button type="button" disabled={choiceList.length === 0} onclick={arrangeByYear}
                 title="One year per column, one month per row">⊞ One year per column</button>
-              <span>All maps move together: drag or zoom in one and the others follow. {sides.length / columns > 2 ? 'Ctrl or Cmd + wheel to zoom, the plain wheel scrolls the page.' : ''}</span>
+              <span>All maps move together: drag or zoom in one and the others follow. {gridRows > 2 ? 'Ctrl or Cmd + wheel to zoom, the plain wheel scrolls the page.' : ''}</span>
               {#if arrangeNotice}<span class="zone-warning">{arrangeNotice}</span>{/if}
               {#if choiceList.length === 0}<span class="zone-warning">No saved choice yet: go to Select, pick flowmaps and press “Save as a choice”.</span>{/if}
             </div>
@@ -901,19 +957,19 @@
 
   <main class="map-area" class:locked={!unlocked} inert={!unlocked} bind:this={mapEl}>
     {#if compare}
-      <div class="compare" style="--stage-height: {sides.length / columns > 2 ? 'auto' : '100%'}">
+      <div class="compare" style="--stage-height: {gridRows > 2 ? 'auto' : '100%'}">
         <div class="stage-actions">
           <button type="button" disabled={choiceList.length === 0} onclick={arrangeByYear}
             title="Place your saved choices automatically: one year per column, one month per row">⊞ One year per column</button>
           <button type="button" disabled={sides.length + columns > LETTERS.length} onclick={addRow}
-            title="Add a new row of maps">+ Add a row</button>
+            title={sides.length + columns > LETTERS.length ? `At most ${LETTERS.length} maps` : 'Add a new row of maps'}>+ Add a row</button>
           <button type="button" disabled={sides.length + sides.length / columns > LETTERS.length || columns >= 6} onclick={addColumn}
-            title="Add a new column of maps">+ Add a column</button>
+            title={sides.length + sides.length / columns > LETTERS.length ? `At most ${LETTERS.length} maps` : columns >= 6 ? 'At most 6 columns' : 'Add a new column of maps'}>+ Add a column</button>
           {#if compareBusy}<button type="button" class="stop-compare" onclick={stopCompare}
             title="Stop loading the maps and the server computations">■ Stop</button>{/if}
           {#if arrangeNotice}<span class="arrange-notice">{arrangeNotice}</span>{/if}
         </div>
-        <div class="stage" class:scrolling={sides.length / columns > 2} style="--columns: {columns}">
+        <div class="stage" class:scrolling={gridRows > 2} style="--columns: {columns}">
         {#each sides as side, position (side)}
           {#if position >= mountedCount}
             <div class="pane pending">Loading maps…</div>
@@ -923,7 +979,7 @@
           <div class="pane" class:waiting={paneSource[side] === 'period'} class:empty-slot={!!emptySlots[side] && paneSource[side] === 'period'}>
             <svelte:boundary onerror={e => console.error('pane', e)}>
             <Carte bind:this={paneRefs[side]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide="left"
-              readonly wheelNeedsCtrl={sides.length / columns > 2} {species} {ranges} bind:loading={paneBusy[side]}
+              readonly wheelNeedsCtrl={gridRows > 2} {species} {ranges} bind:loading={paneBusy[side]}
               showCrossHeat={paneHeat[side]} {showFlowNeighbors} {flowRadius} {flowWindow} {flowOpacity}
               syncTransform={paneZoom[side] ?? lastZoom} onzoomed={transform => spreadZoom(side, transform)} ongesture={state => { holding = state }} />
               {#snippet failed(error, reset)}
@@ -941,10 +997,16 @@
           </div>
           {/if}
         {/each}
+        {#each greyedCells as cell}
+          <div class="pane pending greyed" title="This map is not loaded, to save memory">
+            <strong>{cell.label}</strong>
+            <span>{cell.empty ? 'No observations' : 'Not loaded (too many maps)'}</span>
+          </div>
+        {/each}
         </div>
         <div class="stage-actions">
           <button type="button" disabled={sides.length + columns > LETTERS.length} onclick={addRow}
-            title="Add a new row of maps">+ Add a row</button>
+            title={sides.length + columns > LETTERS.length ? `At most ${LETTERS.length} maps` : 'Add a new row of maps'}>+ Add a row</button>
         </div>
       </div>
     {/if}
@@ -1234,6 +1296,9 @@
   .remove-row:hover { border-color: #31a5fa; }
   .stage :global(.map-wrapper) { contain: none; min-height: 0; }
   .pane.pending { display: flex; align-items: center; justify-content: center; opacity: 0.5; font-size: 0.9rem; background: var(--card); }
+  .pane.greyed { flex-direction: column; gap: 0.25rem; border: 1px dashed var(--border); text-align: center; filter: grayscale(1); opacity: 0.7; }
+  .pane.greyed strong { font-size: 1.05rem; }
+  .pane.greyed span { font-size: 0.8rem; }
   .pane.waiting { opacity: 0.4; filter: grayscale(1); }
   .pane.waiting.empty-slot { opacity: 0.75; }
   .pane { width: 100%; height: 100%; min-width: 0; min-height: 0; position: relative; }

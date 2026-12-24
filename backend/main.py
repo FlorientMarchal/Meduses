@@ -2,9 +2,12 @@ from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
+import asyncio
 import hashlib
 import json
 import math
@@ -21,7 +24,9 @@ import mysql.connector
 
 app = FastAPI()
 
-app.add_middleware(GZipMiddleware, minimum_size=10000)
+# Niveau 5 plutôt que 9 (défaut) : la compression tourne dans la boucle d'événements ; 4 fois plus rapide sur un lot de
+# graphes (0,2 s au lieu de 0,85 s) pour 8 % d'octets de plus
+app.add_middleware(GZipMiddleware, minimum_size=10000, compresslevel=5)
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
@@ -68,6 +73,33 @@ merge_jobs = {}
 merge_procs = {}  # key -> processus en cours, pour pouvoir l'arrêter
 jobs_lock = threading.Lock()
 compute_lock = threading.Lock()
+
+
+class Gate:
+    """Quelques fils réservés à un travail lourd, avec une file d'attente bornée (au-delà : 503). Sans cela, une rafale de
+    requêtes lourdes occupe les 40 fils de l'API : /api/health n'en obtient plus, le watchdog croit l'API morte et la
+    redémarre, ce qui perd les fusions en cours. Un travail lourd n'occupe plus que ses propres fils."""
+
+    def __init__(self, name, slots, queue):
+        self.executor = ThreadPoolExecutor(max_workers=slots, thread_name_prefix=name)
+        self.queue = queue
+        self.pending = 0  # lu et modifié seulement par la boucle d'événements
+
+    async def run(self, func, *args):
+        if self.pending >= self.queue:
+            raise HTTPException(status_code=503, detail="serveur occupé, réessayez dans un moment", headers={"Retry-After": "5"})
+        self.pending += 1
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self.executor, func, *args)
+        finally:
+            self.pending -= 1
+
+
+HEAVY_QUEUE = int(os.environ.get("HEAVY_QUEUE", "128"))
+candidates_gate = Gate("candidates", int(os.environ.get("HEAVY_SLOTS", "4")), HEAVY_QUEUE)  # calcul des « possible matches »
+graphs_gate = Gate("graphs", 4, HEAVY_QUEUE)  # lecture de gros lots de graphes (dizaines de Mo en mémoire)
+merge_gate = Gate("merge", 2, HEAVY_QUEUE)  # estimation de la mémoire d'une fusion
+health_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="health")  # /api/health ne dépend d'aucun autre fil
 
 
 def query(sql, params=None):
@@ -251,8 +283,9 @@ def pick_resolution(span_km):
 
 
 def cells_in_box(lat_max, lon_min, lat_min, lon_max, res):
-    if not all(math.isfinite(v) for v in (lat_max, lon_min, lat_min, lon_max)):
-        raise HTTPException(status_code=400, detail="coordonnées invalides")
+    # Contrôle à chaque appel, donc aussi à chaque résolution essayée par stations_in_box : une boîte énorme dont
+    # le remplissage H3 donne 0 cellule à basse résolution faisait monter la résolution jusqu'à saturer la mémoire.
+    check_box(lat_max, lon_min, lat_min, lon_max, res)
     rectangle = h3.LatLngPoly([
         (lat_max, lon_min),
         (lat_max, lon_max),
@@ -260,7 +293,11 @@ def cells_in_box(lat_max, lon_min, lat_min, lon_max, res):
         (lat_min, lon_min),
     ])
     cells = set()
-    for cell in h3.h3shape_to_cells(rectangle, res):
+    try:
+        filled = h3.h3shape_to_cells(rectangle, res)
+    except Exception:  # boîte dégénérée (surface nulle...) : H3 la refuse
+        raise HTTPException(status_code=400, detail="zone invalide")
+    for cell in filled:
         for voisin in h3.grid_disk(cell, 1):
             cells.add(voisin)
     return cells
@@ -269,10 +306,17 @@ def cells_in_box(lat_max, lon_min, lat_min, lon_max, res):
 MAX_BOX_CELLS = 200000
 
 
-def check_box(lat_max, lon_min, lat_min, lon_max, res):
-    """Refuse a box that would need too many H3 cells (memory)."""
+def check_coords(lat_max, lon_min, lat_min, lon_max):
+    """Coordonnées d'une zone : nombres finis, latitudes entre -90 et 90, longitudes entre -360 et 360."""
     if not all(math.isfinite(v) for v in (lat_max, lon_min, lat_min, lon_max)):
         raise HTTPException(status_code=400, detail="coordonnées invalides")
+    if max(abs(lat_max), abs(lat_min)) > 90 or max(abs(lon_min), abs(lon_max)) > 360:
+        raise HTTPException(status_code=400, detail="coordonnées invalides")
+
+
+def check_box(lat_max, lon_min, lat_min, lon_max, res):
+    """Refuse a box that would need too many H3 cells (memory)."""
+    check_coords(lat_max, lon_min, lat_min, lon_max)
     height = abs(lat_max - lat_min) * 111.2
     width = abs(lon_max - lon_min) * 111.2 * max(0.05, math.cos(math.radians((lat_max + lat_min) / 2)))
     if height * width / h3.average_hexagon_area(res, unit="km^2") > MAX_BOX_CELLS:
@@ -363,15 +407,37 @@ def check_record(record, version=GRAPHS_NAME):
 CANDIDATES_DIR = MULTI_DIR / "candidates"
 
 
+def known_species(species):
+    """Vrai si `species` désigne quelque chose de la base (nom d'espèce, de genre..., ou identifiant WoRMS), ou est vide."""
+    if species == "":
+        return True
+    database = load_data()
+    return species in database["value_to_ids"] or species in database["species_names"]
+
+
+def candidates_path(record, radius, window, species):
+    key = hashlib.sha1(f"{GRAPHS_NAME}|{radius:g}|{window}|{species}".encode()).hexdigest()[:12]
+    return CANDIDATES_DIR / key / f"{record}.json"
+
+
+def read_cached_candidates(record, radius, window, species):
+    """Le résultat déjà calculé, ou None. Une espèce inconnue ne correspond à aucune observation : liste vide, sans rien écrire
+    sur le disque (le champ `species` est libre, chaque valeur créait avant un dossier de cache de plus)."""
+    if not known_species(species):
+        return []
+    try:
+        return json.loads(candidates_path(record, radius, window, species).read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def cached_candidates(record, radius, window, species):
     """Les « possible matches » d'une flowmap, enregistrés sur disque : le calcul à froid prend environ 0,2 s par flowmap,
     soit une trentaine de secondes pour un mois entier. Le cache est dans le même volume que celui des fusions."""
-    key = hashlib.sha1(f"{GRAPHS_NAME}|{radius:g}|{window}|{species}".encode()).hexdigest()[:12]
-    path = CANDIDATES_DIR / key / f"{record}.json"
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        pass
+    cached = read_cached_candidates(record, radius, window, species)
+    if cached is not None:
+        return cached
+    path = candidates_path(record, radius, window, species)
     result = compute_flowmap_candidates(record, radius, window, species)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -399,9 +465,13 @@ MAX_BATCH = 400  # flowmaps par requête groupée
 
 
 @app.post("/api/flowmap-graphs")
-def flowmap_graphs(req: GraphsRequest):
+async def flowmap_graphs(req: GraphsRequest):
     """Les graphes de plusieurs flowmaps en une seule requête : {observation: graphe}. Les fichiers sont recopiés tels quels
     (sans les relire en JSON), ce qui évite des centaines de petites requêtes pour afficher un mois entier."""
+    return await graphs_gate.run(flowmap_graphs_body, req)
+
+
+def flowmap_graphs_body(req: GraphsRequest):
     check_version(req.version)
     if len(req.records) > MAX_BATCH:
         raise HTTPException(status_code=400, detail=f"{MAX_BATCH} flowmaps au maximum")
@@ -415,9 +485,9 @@ def flowmap_graphs(req: GraphsRequest):
     return Response(b"{" + b",".join(parts) + b"}", media_type="application/json")
 
 
-@app.post("/api/flowmap-candidates")
-def flowmap_candidates_batch(req: CandidatesRequest):
-    """Les « possible matches » de plusieurs flowmaps en une seule requête : {observation: liste}."""
+def candidates_lookup(req: CandidatesRequest):
+    """Vérifie la demande et lit le cache : ({observation: liste ou None}, observations à calculer). Aucun calcul ici : une
+    demande entièrement en cache répond tout de suite, sans attendre les calculs des autres."""
     if len(req.records) > MAX_BATCH:
         raise HTTPException(status_code=400, detail=f"{MAX_BATCH} flowmaps au maximum")
     if not (1 <= req.radius <= 200 and 0 <= req.window <= 30):
@@ -427,7 +497,20 @@ def flowmap_candidates_batch(req: CandidatesRequest):
     for record in dict.fromkeys(req.records):
         if record not in known:
             raise HTTPException(status_code=404, detail="flowmap inconnu")
-        out[record] = cached_candidates(record, req.radius, req.window, req.species)
+        out[record] = read_cached_candidates(record, req.radius, req.window, req.species)
+    return out, [record for record, value in out.items() if value is None]
+
+
+def candidates_compute(records, radius, window, species):
+    return {record: cached_candidates(record, radius, window, species) for record in records}
+
+
+@app.post("/api/flowmap-candidates")
+async def flowmap_candidates_batch(req: CandidatesRequest):
+    """Les « possible matches » de plusieurs flowmaps en une seule requête : {observation: liste}."""
+    out, missing = await run_in_threadpool(candidates_lookup, req)
+    if missing:
+        out.update(await candidates_gate.run(candidates_compute, missing, req.radius, req.window, req.species))
     return out
 
 
@@ -527,11 +610,18 @@ def compute_flowmap_candidates(record, radius, window, species):
     return list(best.values())
 
 
-@app.get("/api/flowmap/{record}/candidates")
-def flowmap_candidates(record: str, radius: float = Query(20, ge=1, le=200), window: int = Query(7, ge=0, le=30),
-                       species: str = ""):
+def candidates_one_lookup(record, radius, window, species):
     check_record(record)
-    return cached_candidates(record, radius, window, species)
+    return read_cached_candidates(record, radius, window, species)
+
+
+@app.get("/api/flowmap/{record}/candidates")
+async def flowmap_candidates(record: str, radius: float = Query(20, ge=1, le=200), window: int = Query(7, ge=0, le=30),
+                             species: str = ""):
+    cached = await run_in_threadpool(candidates_one_lookup, record, radius, window, species)
+    if cached is not None:
+        return cached
+    return await candidates_gate.run(cached_candidates, record, radius, window, species)
 
 
 @app.get("/api/years")
@@ -568,7 +658,7 @@ def calendar(lat_max: float = None, lon_min: float = None, lat_min: float = None
     if any(v is None for v in box) and not all(v is None for v in box):
         raise HTTPException(status_code=400, detail="la zone doit être complète")
     if lat_max is not None:
-        check_box(*box, 0)
+        check_coords(*box)  # la taille de la zone est contrôlée, à chaque résolution essayée, par cells_in_box
     return compute_calendar(lat_max, lon_min, lat_min, lon_max, species)
 
 
@@ -654,11 +744,14 @@ def merge_cost(records, radius, window, version=GRAPHS_NAME):
     data = np.vstack(blocks)
     lat = np.radians(data[:, 0])
     space = np.c_[data[:, 1] * 111.32 * np.cos(lat) / radius, data[:, 0] * 110.57 / radius, data[:, 2] / (window * 1.5)]
-    pairs = cKDTree(space).query_pairs(1.0, output_type="ndarray")
-    if len(pairs) == 0:
-        return 0.0
+    tree = cKDTree(space)
     weight = data[:, 3]
-    return float((weight[pairs[:, 0]] * weight[pairs[:, 1]]).sum()) / 1e9
+    # Somme, sur les paires de points distincts à moins de 1 (dans l'espace réduit), du produit de leurs poids. Elle est
+    # comptée par l'arbre sans construire la liste des paires (query_pairs en réclamait 16 octets chacune : un milliard
+    # de paires, possible avec 300 observations et les portées maximales, tuait l'API par manque de mémoire).
+    # count_neighbors compte les paires ordonnées, chaque point avec lui-même compris.
+    ordered = float(tree.count_neighbors(tree, 1.0, weights=(weight, weight)))
+    return max(0.0, (ordered - float((weight * weight).sum())) / 2) / 1e9
 
 
 def merge_key(records, radius, window, version=GRAPHS_NAME):
@@ -675,6 +768,7 @@ def prune_cache():
     if not prune_lock.acquire(blocking=False):
         return
     try:
+        now = time.time()
         entries = []  # (date d'usage, taille, chemin)
         for path in MULTI_DIR.iterdir() if MULTI_DIR.exists() else []:
             if path.name == "candidates" and path.is_dir():
@@ -684,7 +778,24 @@ def prune_cache():
                         entries.append((stat.st_mtime, stat.st_size, file))
                     except OSError:
                         pass
-            elif path.is_dir() and not path.name.endswith(".work"):
+            elif path.is_dir() and path.name.endswith(".work"):
+                # Reste d'un calcul interrompu (redémarrage de l'API, conteneur arrêté) : personne ne s'en sert plus une
+                # fois passé le délai maximal d'un calcul. Un calcul encore actif (ou en attente) n'est jamais touché.
+                with jobs_lock:
+                    active = merge_jobs.get(path.name[:-len(".work")], {}).get("status") == "running"
+                try:
+                    if not active and now - path.stat().st_mtime > 2 * MERGE_TIMEOUT + 600:
+                        shutil.rmtree(path, ignore_errors=True)
+                except OSError:
+                    pass
+            elif path.is_file() and path.name.endswith(".failed"):
+                # Marque d'un échec faute de mémoire : au bout d'une semaine, on laisse la demande retenter sa chance
+                try:
+                    if now - path.stat().st_mtime > 7 * 86400:
+                        path.unlink()
+                except OSError:
+                    pass
+            elif path.is_dir():
                 graph = path / "graph.json"
                 try:
                     stat = graph.stat()
@@ -701,10 +812,21 @@ def prune_cache():
                 total -= size
             except OSError:
                 pass
+        if CANDIDATES_DIR.is_dir():  # dossiers de candidats vidés par le nettoyage
+            for folder in CANDIDATES_DIR.iterdir():
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
     except Exception as e:
         print("nettoyage du cache :", e, flush=True)
     finally:
         prune_lock.release()
+
+
+def public_message(text):
+    """Message d'erreur destiné à l'utilisateur : sans chemins du serveur (le détail complet est dans les journaux)."""
+    return re.sub(r"(?:/[\w.\-+@~]+){2,}/?", "…", str(text)).strip()[-300:]
 
 
 def run_merge(key, records, radius, window, version=GRAPHS_NAME):
@@ -713,9 +835,11 @@ def run_merge(key, records, radius, window, version=GRAPHS_NAME):
     work = MULTI_DIR / f"{key}.work"
     try:
         if not PIPELINE_SCRIPT.exists():
-            raise RuntimeError(f"pipeline introuvable : {PIPELINE_SCRIPT}")
+            print(f"fusion {key} : pipeline introuvable : {PIPELINE_SCRIPT}", flush=True)
+            raise RuntimeError("pipeline introuvable")
         if not trajectories.exists():
-            raise RuntimeError(f"trajectoires introuvables : {trajectories}")
+            print(f"fusion {key} : trajectoires introuvables : {trajectories}", flush=True)
+            raise RuntimeError("trajectoires introuvables")
 
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
@@ -760,7 +884,9 @@ def run_merge(key, records, radius, window, version=GRAPHS_NAME):
                 except OSError:
                     pass
                 raise RuntimeError(TOO_HEAVY)
-            raise RuntimeError((err or out or "multi_obs.py a échoué").strip()[-300:])
+            detail = (err or out or "multi_obs.py a échoué").strip()
+            print(f"fusion {key} : code {proc.returncode}, fin de la sortie d'erreur :\n{detail[-2000:]}", flush=True)
+            raise RuntimeError(public_message(detail))
 
         target = MULTI_DIR / key
         target.mkdir(parents=True, exist_ok=True)
@@ -769,31 +895,45 @@ def run_merge(key, records, radius, window, version=GRAPHS_NAME):
             merge_jobs.pop(key, None)
         threading.Thread(target=prune_cache, daemon=True).start()
     except Exception as e:
+        print(f"fusion {key} : échec : {e!r}", flush=True)
         with jobs_lock:
             if merge_jobs.get(key, {}).get("status") != "stopped":
-                merge_jobs[key] = {"status": "error", "message": str(e)}
+                merge_jobs[key] = {"status": "error", "message": public_message(e), "finished": time.time()}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
+class StopRequest(BaseModel):
+    keys: list[str] = []
+
+
 @app.post("/api/stop")
-def stop_all():
-    """Bouton « Stop » : tue tous les calculs de fusion en cours ou en attente."""
+def stop_merges(req: StopRequest | None = None):
+    """Bouton « Stop » : arrête les fusions dont l'interface donne la clé, c'est-à-dire celles qu'elle a lancées. Sans clé,
+    rien n'est arrêté : ce point d'accès, ouvert à tous, tuait avant les calculs de tous les utilisateurs."""
+    keys = list(dict.fromkeys(req.keys))[:50] if req else []
+    for key in keys:
+        check_key(key)
+    procs = []
     with jobs_lock:
-        for key, job in merge_jobs.items():
-            if job["status"] == "running":
-                merge_jobs[key] = {"status": "stopped", "message": "arrêté"}
-        procs = list(merge_procs.values())
+        for key in keys:
+            if merge_jobs.get(key, {}).get("status") == "running":
+                merge_jobs[key] = {"status": "stopped", "message": "arrêté", "finished": time.time()}
+            proc = merge_procs.get(key)
+            if proc is not None:
+                procs.append(proc)
     for proc in procs:
         proc.kill()
     return {"stopped": len(procs)}
 
 
 @app.get("/api/health")
-def health():
-    """Utilisé par Docker : échoue (503) si la base ne répond pas, ce qui déclenche un redémarrage."""
+async def health():
+    """Utilisé par Docker et par le watchdog : échoue (503) si la base ne répond pas, ce qui déclenche un redémarrage.
+    Il s'exécute dans la boucle d'événements et sur ses propres fils : une rafale de requêtes lourdes ne peut plus le faire
+    échouer en occupant tous les fils de l'API."""
     try:
-        query("SELECT 1")
+        await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(health_executor, query, "SELECT 1"), timeout=12)
     except Exception:
         raise HTTPException(status_code=503, detail="base de données injoignable")
     return {"ok": True}
@@ -804,8 +944,8 @@ def check_key(key):
         raise HTTPException(status_code=400, detail="clé invalide")
 
 
-@app.post("/api/flowmap-merge")
-def flowmap_merge(req: MergeRequest):
+def merge_prepare(req: MergeRequest):
+    """Vérifications et cache de la fusion : (réponse, None) si la demande est réglée, sinon (None, (clé, observations))."""
     check_version(req.version)
     known = flowmap_records(req.version)
     records = sorted(set(req.records))
@@ -821,7 +961,7 @@ def flowmap_merge(req: MergeRequest):
 
     key = merge_key(records, req.radius, req.window, req.version)
     if (MULTI_DIR / key / "graph.json").exists():
-        return {"key": key, "status": "done"}
+        return {"key": key, "status": "done"}, None
 
     failed = MULTI_DIR / f"{key}.failed"
     if failed.exists():
@@ -834,7 +974,14 @@ def flowmap_merge(req: MergeRequest):
             raise HTTPException(status_code=422, detail=TOO_HEAVY)
         failed.unlink(missing_ok=True)  # la machine a plus de mémoire qu'à l'essai précédent : on réessaie
 
-    needed = merge_cost(records, req.radius, req.window, req.version)
+    with jobs_lock:
+        if merge_jobs.get(key, {}).get("status") == "running":
+            return {"key": key, "status": "running"}, None  # déjà en cours : inutile de refaire l'estimation
+    return None, (key, records)
+
+
+def merge_launch(req: MergeRequest, key, records, needed):
+    """Refuse la fusion si l'estimation de mémoire `needed` est énorme, sinon lance le calcul en arrière-plan."""
     available = memory_limit_gb()
     # v5 : l'estimation sur les graphes prédit mal la mémoire réelle (mesuré sur 14 fusions : 63 Go estimés pour 7 Go
     # utilisés, 8 Go estimés pour plus de 11 Go). On ne refuse donc que les fusions énormes ; les autres sont lancées et,
@@ -850,10 +997,24 @@ def flowmap_merge(req: MergeRequest):
         if job is None or job["status"] in ("error", "stopped"):
             if sum(1 for j in merge_jobs.values() if j["status"] == "running") >= MAX_JOBS:
                 raise HTTPException(status_code=429, detail="trop de calculs en cours, réessayez dans un moment")
+            if len(merge_jobs) >= 500:  # la table ne doit pas grossir sans fin : on oublie les calculs terminés (erreur, arrêt)
+                for old in [k for k, j in merge_jobs.items() if j["status"] != "running"]:
+                    del merge_jobs[old]
             merge_jobs[key] = {"status": "running", "message": "", "started": time.time(), "estimate": 8 + 0.65 * len(records)}
             thread = threading.Thread(target=run_merge, args=(key, records, req.radius, req.window, req.version), daemon=True)
             thread.start()
     return {"key": key, "status": "running"}
+
+
+@app.post("/api/flowmap-merge")
+async def flowmap_merge(req: MergeRequest):
+    done, todo = await run_in_threadpool(merge_prepare, req)
+    if done is not None:
+        return done
+    key, records = todo
+    # L'estimation lit les graphes et parcourt un arbre : travail lourd, sur ses propres fils (file bornée)
+    needed = await merge_gate.run(merge_cost, records, req.radius, req.window, req.version)
+    return await run_in_threadpool(merge_launch, req, key, records, needed)
 
 
 @app.get("/api/flowmap-merge/{key}")
@@ -900,7 +1061,15 @@ def watchdog():
         time.sleep(20)
 
 
+def prune_loop():
+    """Le nettoyage du cache ne tournait qu'au démarrage et après une fusion réussie : toutes les 10 minutes aussi."""
+    while True:
+        time.sleep(600)
+        prune_cache()
+
+
 load_data()
 threading.Thread(target=prune_cache, daemon=True).start()
+threading.Thread(target=prune_loop, daemon=True).start()
 if os.environ.get("WATCHDOG", "1") == "1":
     threading.Thread(target=watchdog, daemon=True).start()

@@ -3,13 +3,43 @@ function getNodesByLayer(nodes, layer) {
   return Object.entries(nodes).filter(([key, node]) => node.layer === layer);
 }
 
+// Index des nœuds par identifiant, construit une fois par tableau : un `find` par recherche rendait la mise en page
+// quadratique (17 s pour un graphe fusionné de 31 000 nœuds). Pour chaque identifiant on garde le premier nœud du
+// tableau, comme `Array.find`, avec sa position pour départager deux candidats.
+const nodeIndexes = new WeakMap();
+
+function nodeIndex(nodesArray) {
+  let cached = nodeIndexes.get(nodesArray);
+  if (cached === undefined || cached.size !== nodesArray.length) {
+    const byId = new Map();
+    nodesArray.forEach((node, position) => {
+      if (!byId.has(node.id)) {
+        byId.set(node.id, { node, position });
+      }
+    });
+    cached = { size: nodesArray.length, byId };
+    nodeIndexes.set(nodesArray, cached);
+  }
+  return cached.byId;
+}
+
+// Premier nœud dont l'identifiant vaut exactement `id` (undefined s'il n'y en a pas), comme nodesArray.find(n => n.id === id)
+function findNodeById(nodesArray, id) {
+  return nodeIndex(nodesArray).get(id)?.node;
+}
+
 function getNodeById(nodesArray, id) { // Checked
-  // filter array of objects (nodes) to find the one with the matching id
-  let node = nodesArray.find(n => n.id === id || n.id === parseInt(id));
-  if (!node) {
+  // premier nœud dont l'identifiant vaut `id` ou parseInt(id) : même résultat que
+  // nodesArray.find(n => n.id === id || n.id === parseInt(id))
+  const index = nodeIndex(nodesArray);
+  const exact = index.get(id);
+  const number = parseInt(id);
+  const other = Number.isNaN(number) || number === id ? undefined : index.get(number);
+  const hit = exact === undefined ? other : (other === undefined || exact.position <= other.position ? exact : other);
+  if (hit === undefined) {
     return null;
   }
-  return node; // Return the node object, not the key
+  return hit.node; // Return the node object, not the key
 }
 // This function returns the node object, not the key
 
@@ -68,6 +98,7 @@ function getParentsById(nodes, node) {
 export {
   getNodesByLayer,
   getNodeById,
+  findNodeById,
   getChildrenById,
   getParentsById,   
   buildChildrenMap,

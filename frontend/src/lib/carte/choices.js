@@ -2,6 +2,13 @@ const CHOICES_KEY = 'meduses-choices'
 const SPECIES_KEY = 'meduses-choices-species'
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+// Un choix enregistré dans le navigateur (localStorage) par une ancienne version, ou abîmé, ne doit pas empêcher l'ouverture
+// de la carte : ceux dont la forme est inattendue sont ignorés.
+function isValidChoice(choice) {
+  return choice !== null && typeof choice === 'object' && Array.isArray(choice.entries) && choice.entries.length > 0
+    && choice.entries.every(entry => entry !== null && typeof entry === 'object' && typeof entry.record === 'string')
+}
+
 export function loadChoices() {
   let choices = []
   try {
@@ -9,7 +16,7 @@ export function loadChoices() {
     if (text !== null) {
       const saved = JSON.parse(text)
       if (Array.isArray(saved)) {
-        choices = saved
+        choices = saved.filter(isValidChoice)
       }
     }
   } catch {

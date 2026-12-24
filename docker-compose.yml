@@ -1,4 +1,12 @@
 # Site complet : docker compose up -d --build   →   http://localhost:8080
+
+# Journaux limités (sans cela, Docker les laisse grossir indéfiniment) : 3 fichiers de 10 Mo par service
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
     build:
@@ -44,6 +52,9 @@ services:
       retries: 3
       start_period: 40s
     mem_limit: 12g   # les grosses fusions (60+ flowmaps) dépassaient 2 Go ; un calcul qui s'emballe reste tué sans faire tomber la machine
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true   # aucun processus du conteneur ne peut gagner de droits supplémentaires
     # Trajectoires des fusions (0,6 Go, non versionnées) : volume Docker rempli une fois pour toutes, voir deploy/README.md
     environment:
       TRAJECTORIES_CSV: /traj/pelagia_sample100.parquet   # 100 trajectoires par observation (fusions)
@@ -66,6 +77,9 @@ services:
       timeout: 5s
       retries: 3
     mem_limit: 256m
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   dbdata:

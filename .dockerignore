@@ -7,3 +7,6 @@ data
 flowmap/pelagia_trajectories.csv
 flowmap/pelagia_multi
 **/.DS_Store
+flowmap/pelagia_graphs_v3
+flowmap/pelagia_graphs_v4
+flowmap/pelagia_trajectories.csv.gz

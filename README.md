@@ -18,9 +18,11 @@ LIRMM / MARBEC project.
   - **Select**: show one flowmap (click a station), all the flowmaps of a period, or a lasso selection; edit the
     selection (add or remove stations). Several flowmaps are merged into a single one, computed by the server and
     kept in `flowmap/pelagia_multi/`.
-  - **Compare**: a grid of maps, each showing a saved choice. Add rows and columns (up to 24 maps, the page
+  - **Compare**: a grid of maps, each showing a saved choice. Add rows and columns (up to 36 maps, the page
     scrolls beyond two rows); all the maps zoom and move together. **One year per column** places the choices
-    automatically (one month per row). Rows load one after the other to keep the site responsive.
+    automatically (one month per row). Rows load one after the other to keep the site responsive. Each loaded map
+    keeps its graph in memory (50 to 80 MB): above 24 maps the page asks for confirmation, and the
+    maps that do not fit (more than 36, or a refusal) are shown greyed out instead of being loaded.
 - **Zones and months**: a lasso zone is kept, and its flowmaps follow the period picked in the heatmap. Predefined
   **zones** (coastal regions and islands, `backend/zones.json`) are also available, with their yearly merges
   precomputed (`backend/precalcul_zones.py`). The **Split by month** option turns a selection over several months
