@@ -9,3 +9,6 @@ flowmap/pelagia_trajectories.csv
 flowmap/pelagia_trajectories.csv.gz
 flowmap/pelagia_multi/
 .env
+data/*.parquet
+data/*.parquet.index.json
+flowmap/pelagia_graphs_v4/

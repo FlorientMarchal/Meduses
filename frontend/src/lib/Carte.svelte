@@ -10,7 +10,7 @@
   import { SvgContext, buildParts } from './exportMap.js'
   import { loadChoices, saveChoices, loadChoicesSpecies, saveChoicesSpecies, choiceName, sortChoices } from './carte/choices.js'
   import { alignStart, scaleMerged } from './carte/flowAlign.js'
-  import { findCrossings } from './carte/crossings.js'
+  import { findCrossingsAsync } from './carte/crossings.js'
   import { drawCrossHeat } from './carte/density.js'
   import { createHistory, rememberStep as rememberInHistory, goBack, goForward, forgetSteps } from './carte/history.js'
   import { currentSignal, abortAll } from './abort.js'
@@ -24,8 +24,21 @@
   const API = API_URL
   const enc = encodeURIComponent
 
+  // Une coupure réseau passagère (« Load failed » sous Safari) ne doit pas faire échouer un calcul : on réessaie deux fois
+  async function fetchRetry(url, options, tries = 3) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await fetch(url, options)
+      } catch (e) {
+        if (e.name === 'AbortError' || attempt >= tries) {
+          throw e
+        }
+        await new Promise(resolve => setTimeout(resolve, 700 * attempt))
+      }
+    }
+  }
   async function getJson(url) {
-    const response = await fetch(url, { signal: currentSignal() })
+    const response = await fetchRetry(url, { signal: currentSignal() })
     if (!response.ok) {
       throw new Error(`server error ${response.status}`)
     }
@@ -42,8 +55,11 @@
     legendSide = '',
     syncTransform = null,
     onzoomed = null,
+    ongesture = null,
     readonly = false,
     wheelNeedsCtrl = false,
+    graphVersion = 'v5',
+    mergeVersion = 'v5',
     title = '',
     showFlowNeighbors = false,
     dark = false,
@@ -273,8 +289,44 @@
 
   const candidateCache = new Map()
 
+  const candidateUrl = record => `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${enc(species)}`
+
+  // Les candidats de plusieurs flowmaps en une seule requête (au lieu d'une par flowmap) ; en cas d'échec, on retombe
+  // sur les requêtes une par une
+  async function prefetchCandidates(records) {
+    const need = records.filter(record => !candidateCache.has(candidateUrl(record)))
+    if (need.length < 8) {
+      return
+    }
+    pending++
+    try {
+      for (let i = 0; i < need.length; i += 300) {
+        const chunk = need.slice(i, i + 300)
+        const response = await fetchRetry(`${API}/flowmap-candidates`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ records: chunk, radius: flowRadius, window: flowWindow, species }), signal: currentSignal()
+        })
+        if (!response.ok) {
+          return
+        }
+        const all = await response.json()
+        for (const record of chunk) {
+          if (all[record]) {
+            candidateCache.set(candidateUrl(record), Promise.resolve(all[record]))
+          }
+        }
+      }
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        throw e
+      }
+    } finally {
+      pending--
+    }
+  }
+
   function getCandidates(record) {
-    const url = `${API}/flowmap/${record}/candidates?radius=${flowRadius}&window=${flowWindow}&species=${enc(species)}`
+    const url = candidateUrl(record)
     let promise = candidateCache.get(url)
     if (!promise) {
       promise = getJson(url)
@@ -300,6 +352,7 @@
       return
     }
     const chain = [...flowChain]
+    await prefetchCandidates(chain.map(entry => entry.record))
     const lists = await Promise.all(chain.map(entry => getCandidates(entry.record)))
     await ensureAllList()
     if (myRequest !== candidateRequest) {
@@ -508,6 +561,7 @@
     flowBusy = true
     let graphs
     try {
+      await prefetchGraphs(items.map(item => item.record))
       graphs = await Promise.all(items.map(item => getGraph(item.record)))
     } catch {
       if (token === chainToken) {
@@ -600,6 +654,7 @@
     rememberStep()
     let graphs
     try {
+      await prefetchGraphs(fresh.map(item => item.record))
       graphs = await Promise.all(fresh.map(item => getGraph(item.record)))
     } catch {
       if (token === chainToken) {
@@ -749,6 +804,9 @@
   }
 
   $effect(() => { loading = pending > 0 })
+  // Déplacer ou zoomer pendant un calcul le relance et annule le précédent : la carte est figée tant qu'il dure
+  const computing = () => flowBusy || pending > 0
+  let busyNow = $derived(flowBusy || pending > 0)
   $effect(() => {
     if (dataLoads > 0 && !readonly) {
       let timer
@@ -766,13 +824,47 @@
   const MAX_GRAPHS = 600
   const graphCache = new Map()
 
+  // Les graphes de plusieurs flowmaps en une seule requête (au lieu d'une par flowmap), placés dans le cache de getGraph ;
+  // en cas d'échec, getGraph retombe sur les requêtes une par une
+  async function prefetchGraphs(records) {
+    const need = records.filter(record => !graphCache.has(`${graphVersion}:${record}`))
+    if (need.length < 8) {
+      return
+    }
+    pending++; dataLoads++
+    try {
+      for (let i = 0; i < need.length; i += 300) {
+        const chunk = need.slice(i, i + 300)
+        const response = await fetchRetry(`${API}/flowmap-graphs`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ records: chunk, version: graphVersion }), signal: currentSignal()
+        })
+        if (!response.ok) {
+          return
+        }
+        const all = await response.json()
+        for (const record of chunk) {
+          if (all[record]) {
+            graphCache.set(`${graphVersion}:${record}`, Promise.resolve(all[record]))
+          }
+        }
+      }
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        throw e
+      }
+    } finally {
+      pending--; dataLoads--
+    }
+  }
+
   function getGraph(record) {
-    const cacheKey = record
+    const cacheKey = `${graphVersion}:${record}`
     let promise = graphCache.get(cacheKey)
     if (promise) {
       graphCache.delete(cacheKey)
     } else {
-      promise = fetch(`${API}/flowmap/${record}`, { signal: currentSignal() }).then(response => {
+      promise = fetch(`${API}/flowmap/${record}?version=${graphVersion}`, { signal: currentSignal() }).then(response => {
         if (!response.ok) {
           throw new Error(`flowmap ${record}: ${response.status}`)
         }
@@ -840,6 +932,7 @@
     blankDisplay()
     let graphs
     try {
+      await prefetchGraphs(entries.map(entry => entry.record))
       graphs = await Promise.all(entries.map(entry => getGraph(entry.record)))
     } catch {
       if (token === chainToken) {
@@ -1057,27 +1150,47 @@
   let heatTransform = d3.zoomIdentity
   let heatOrigin = { x0: 0, y0: 0 }
 
-  function drawHeat() {
+  let heatRequest = 0
+  async function drawHeat() {
     if (!heatLayer) {
       return
     }
     const current = transform
-    const key = showCrossHeat && flowChain.length
-      ? `${flowChain.map(entry => entry.record).join(',')}|${current.k}|${current.x}|${current.y}`
+    const chain = flowChain
+    const key = showCrossHeat && chain.length
+      ? `${chain.map(entry => entry.record).join(',')}|${current.k}|${current.x}|${current.y}`
       : ''
     if (key === heatKey) {
       return
     }
     heatKey = key
-    heatTransform = current
-    const vb = visibleBox()
-    heatOrigin = { x0: vb.x0, y0: vb.y0 }
-    heatLayer.attr('transform', `translate(${vb.x0}, ${vb.y0})`)
-    heatG.selectAll('*').remove()
+    const request = ++heatRequest
     if (key === '') {
+      heatTransform = current
+      heatG.selectAll('*').remove()
       return
     }
-    drawCrossHeat(heatG, findCrossings(flowChain).points, projection, current, vb)
+    pending++
+    try {
+      const crossings = await findCrossingsAsync(chain)
+      // Une vue plus récente a été demandée entre-temps : on laisse celle-là se dessiner
+      if (request !== heatRequest || !heatLayer) {
+        return
+      }
+      heatTransform = current
+      const vb = visibleBox()
+      heatOrigin = { x0: vb.x0, y0: vb.y0 }
+      heatLayer.attr('transform', `translate(${vb.x0}, ${vb.y0})`)
+      heatG.selectAll('*').remove()
+      drawCrossHeat(heatG, crossings.points, projection, current, vb)
+    } catch (e) {
+      console.error(e)
+      if (request === heatRequest) {
+        heatKey = ''
+      }
+    } finally {
+      pending--
+    }
   }
 
   const FLOW_OPACITY = 0.8
@@ -1091,8 +1204,22 @@
     }
   }
 
+  // Chargement du module de mise en page, réessayé en cas de coupure réseau passagère
+  async function loadLayout() {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await import('../../../flowmap/flowpat-layout/index.js')
+      } catch (e) {
+        if (attempt >= 2) {
+          throw e
+        }
+        await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)))
+      }
+    }
+  }
+
   async function computeEntryFlows(entry, current, viewKey) {
-    const layout = await import('../../../flowmap/flowpat-layout/index.js')
+    const layout = await loadLayout()
     const cacheKey = entry.record
 
     let flows = cachedFlows(cacheKey, current)
@@ -1151,7 +1278,7 @@
     let mergeFailed = false
     if (merged) {
       flowBusy = true
-      flowNotice = 'Computing the merged flowmap…'
+      flowNotice = 'Loading…'  // « Computing… » seulement si le serveur calcule vraiment (voir fetchMerged)
       if (!quiet) {
         await new Promise(resolve => setTimeout(resolve, MERGE_DELAY))
         if (myRequest !== flowRequest) {
@@ -1176,6 +1303,15 @@
     }
     const maxTime = d3.max(chain, entry => entry.offset + (d3.max(entry.graph.nodes, n => n.time) || 0)) || 1
     flowMaxTime = Math.round(maxTime)
+    if (showCrossHeat) {
+      // La heatmap des croisements n'a pas besoin de la mise en page des flowmaps (calcul long, canvas caché)
+      flowBusy = false
+      if (flowAll) {
+        flowAllCount = flowChain.length
+      }
+      clearFlows()
+      return
+    }
     const viewKey = `${current.k}|${width}|${height}`
     resetFlowCacheIfViewChanged(viewKey)
     flowBusy = chain.length > 10
@@ -1318,18 +1454,21 @@
   const mergedMemo = new Map()
   async function fetchMerged(chain, request) {
     const records = chain.map(entry => entry.record)
-    const post = await fetch(`${API}/flowmap-merge`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, radius: flowRadius, window: flowWindow }),
+    const post = await fetchRetry(`${API}/flowmap-merge`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ records, radius: flowRadius, window: flowWindow, version: mergeVersion }),
       signal: currentSignal()
     })
     if (!post.ok) {
       throw new Error((await post.json().catch(() => ({}))).detail || `server error ${post.status}`)
     }
-    const { key } = await post.json()
+    const { key, status: postStatus } = await post.json()
+    if (postStatus === 'running') {
+      flowNotice = 'Computing the merged flowmap…'
+    }
     let raw = mergedMemo.get(key)
     if (!raw) {
       for (;;) {
-        const statusResponse = await fetch(`${API}/flowmap-merge/${key}`, { signal: currentSignal() })
+        const statusResponse = await fetchRetry(`${API}/flowmap-merge/${key}`, { signal: currentSignal() })
         if (!statusResponse.ok) {
           throw new Error(statusResponse.status === 404 ? 'the computation was lost (server restarted?), try again' : `server error ${statusResponse.status}`)
         }
@@ -1650,7 +1789,7 @@
     flowCtx = flowCanvasEl.getContext('2d')
 
     zoom = d3.zoom()
-      .filter(event => !(wheelNeedsCtrl && event.type === 'wheel' && !event.ctrlKey && !event.metaKey) && !((event.shiftKey || lassoMode) && event.type !== 'wheel') && (!event.ctrlKey || event.type === 'wheel') && !event.button)
+      .filter(event => !computing() && !(wheelNeedsCtrl && event.type === 'wheel' && !event.ctrlKey && !event.metaKey) && !((event.shiftKey || lassoMode) && event.type !== 'wheel') && (!event.ctrlKey || event.type === 'wheel') && !event.button)
       .scaleExtent([1, 256])
       .translateExtent([[0, 0], [width, height]])
       .on('zoom', event => {
@@ -1659,12 +1798,21 @@
         zoomed = transform.k !== 1 || transform.x !== 0 || transform.y !== 0
         lastZoomAt = performance.now()
         if (!applyingSync) {
+          deferredSync = null
           onzoomed?.(sharedView())
         }
         moveFlowmap()
         shiftCanvases()
       })
+      .on('start', () => {
+        if (!applyingSync) {
+          ongesture?.(true)
+        }
+      })
       .on('end', () => {
+        if (!applyingSync) {
+          ongesture?.(false)
+        }
         lastZoomAt = performance.now()
         settleAll()
         clearTimeout(endTimer)
@@ -1947,21 +2095,47 @@
     return { lon, lat, zoom: transform.k * projection.scale() * scale }
   }
 
+  // Vue partagée (comparaison) : une carte qui calcule n'est pas déplacée par les autres (cela annulerait son calcul) ;
+  // la vue reçue est gardée et appliquée dès qu'elle a fini. Si on déplace soi-même la carte, on oublie la vue en attente.
+  let deferredSync = null
+  function applySync(t) {
+    if (!t || !svg || !zoom || !projection) {
+      return
+    }
+    const k = Math.min(256, Math.max(1, t.zoom / (projection.scale() * scale)))
+    const [px, py] = projection([t.lon, t.lat])
+    const x = width / 2 - k * px
+    const y = height / 2 - k * py
+    if (Math.abs(k - transform.k) < 1e-6 * k && Math.abs(x - transform.x) < 0.5 && Math.abs(y - transform.y) < 0.5) {
+      return
+    }
+    applyingSync = true
+    try { svg.call(zoom.transform, d3.zoomIdentity.translate(x, y).scale(k)) } finally { applyingSync = false }
+  }
   $effect(() => {
     const t = syncTransform
     if (!t || !svg || !zoom || !projection) {
       return
     }
     untrack(() => {
-      const k = Math.min(256, Math.max(1, t.zoom / (projection.scale() * scale)))
-      const [px, py] = projection([t.lon, t.lat])
-      const x = width / 2 - k * px
-      const y = height / 2 - k * py
-      if (Math.abs(k - transform.k) < 1e-6 * k && Math.abs(x - transform.x) < 0.5 && Math.abs(y - transform.y) < 0.5) {
-        return
+      if (busyNow) {
+        deferredSync = t
+      } else {
+        deferredSync = null
+        applySync(t)
       }
-      applyingSync = true
-      try { svg.call(zoom.transform, d3.zoomIdentity.translate(x, y).scale(k)) } finally { applyingSync = false }
+    })
+  })
+  $effect(() => {
+    if (busyNow) {
+      return
+    }
+    untrack(() => {
+      if (deferredSync) {
+        const t = deferredSync
+        deferredSync = null
+        applySync(t)
+      }
     })
   })
 
@@ -1984,7 +2158,7 @@
   $effect(() => {
     showCrossHeat
     if (!showCrossHeat) { flowRadius; flowWindow }
-    if (!flowCtx || untrack(() => flowChain.length < 2)) {
+    if (!flowCtx || untrack(() => flowChain.length < 1)) {
       return
     }
     const t = setTimeout(() => untrack(() => drawFlowmap()), 600)
@@ -2031,7 +2205,7 @@
 
 <div class="map-wrapper" class:lasso={lassoMode && !readonly}>
   <canvas bind:this={bgEl}></canvas>
-  <svg bind:this={svgEl}></svg>
+  <svg bind:this={svgEl} class:busy={busyNow}></svg>
   <canvas bind:this={flowCanvasEl} class="flow-canvas" style="opacity: {flowOpacity};{showCrossHeat ? ' visibility: hidden;' : ''}"></canvas>
   <svg bind:this={analysisSvgEl} class="analysis-svg"></svg>
   <canvas bind:this={canvasEl}></canvas>
@@ -2066,6 +2240,7 @@
       <button type="button" class="stop-btn" onclick={stopComputations}>Stop</button>
     </div></div>{/if}
   {#key theme}
+  {#if readonly && (flowNotice || busyNow)}<div class="map-notice" class:failed={flowNotice.startsWith('Merge failed')} role="status">{flowNotice ? flowNotice.replace(/^Merge failed: /, '') : 'Loading…'}</div>{/if}
   <div class="legends" class:right={legendSide === 'right'} class:blocked>
     {#if title}
       <div class="legend">
@@ -2210,6 +2385,8 @@
     align-items: center;
     justify-content: center;
   }
+  .map-notice { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; max-width: min(80%, 34rem); box-sizing: border-box; padding: 0.7rem 1rem; border-radius: 10px; text-align: center; font-size: 0.9rem; line-height: 1.35; pointer-events: none; background: var(--overlay-strong, rgba(20, 28, 40, 0.85)); color: var(--text, #fff); border: 1px solid var(--border, rgba(255, 255, 255, 0.25)); }
+  .map-notice.failed { border-color: #e5534b; }
   .legends.blocked { opacity: 0.4; filter: grayscale(1); transition: opacity 0.3s; }
   @keyframes veil-in { from { opacity: 0; } to { opacity: 1; } }
   .veil-box {
@@ -2287,6 +2464,7 @@
     transform-origin: 0 0;
     will-change: transform;
   }
+  svg.busy { cursor: progress; }
   svg.analysis-svg {
     pointer-events: none;
   }

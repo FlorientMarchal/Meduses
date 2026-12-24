@@ -1,11 +1,11 @@
 #!/bin/sh
 # Lance tout le site sur cet ordinateur (Docker requis) : ./deploy/lancer.sh
 #
-# Le fichier des trajectoires (3 Go) n'est pas dans git. Avant le premier lancement, mettre l'un de ces fichiers
-# dans le dossier flowmap/ :
-#   flowmap/pelagia_trajectories.csv      (le fichier d'origine)
-#   flowmap/pelagia_trajectories.csv.gz   (version compressée, environ 0,5 Go, à transférer plus facilement)
-# Sans fichier local, il est téléchargé automatiquement (adresse modifiable : TRAJECTORIES_URL=https://... ./deploy/lancer.sh)
+# Les fusions de flowmaps lisent 100 trajectoires par observation (0,6 Go, hors git). Elles se fabriquent une fois, à partir
+# du fichier complet des trajectoires (6,7 Go) et de la liste backend/trajectoires_v5.json.gz, qui est dans git.
+# Le fichier complet est cherché dans data/pelagia_cleaned.parquet, sinon téléchargé depuis le partage Seafile du LIRMM
+# (autre adresse : TRAJECTORIES_URL=https://... ./deploy/lancer.sh). Il est supprimé une fois l'échantillon fabriqué.
+# Si data/pelagia_sample100.parquet existe déjà, il est utilisé tel quel.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -15,25 +15,40 @@ for volume in meduses_trajectories meduses_multi; do
   docker volume inspect "$volume" >/dev/null 2>&1 || docker volume create "$volume" >/dev/null
 done
 
-CSV=flowmap/pelagia_trajectories.csv
-# Adresse par défaut : partage Seafile du LIRMM (modifiable avec TRAJECTORIES_URL)
-URL=${TRAJECTORIES_URL:-"https://seafile.lirmm.fr/d/ecd03d7915e745a082fe/files/?p=%2Fpelagia_trajectories.csv&dl=1"}
-if docker run --rm -v meduses_trajectories:/data alpine test -s /data/pelagia_trajectories.csv; then
-  echo "Trajectoires : déjà chargées."
-elif [ -f "$CSV" ]; then
-  echo "Chargement des trajectoires (quelques minutes)…"
-  docker run --rm -i -v meduses_trajectories:/data alpine sh -c 'cat > /data/pelagia_trajectories.csv' < "$CSV"
-elif [ -f "$CSV.gz" ]; then
-  echo "Chargement des trajectoires compressées (quelques minutes)…"
-  docker run --rm -i -v meduses_trajectories:/data alpine sh -c 'gunzip -c > /data/pelagia_trajectories.csv' < "$CSV.gz"
+SAMPLE=pelagia_sample100.parquet
+FULL=pelagia_cleaned.parquet
+URL=${TRAJECTORIES_URL:-"https://seafile.lirmm.fr/d/ecd03d7915e745a082fe/files/?p=%2Fpelagia_cleaned.parquet&dl=1"}
+in_volume() { docker run --rm -v meduses_trajectories:/data alpine test -s "/data/$1"; }
+to_volume() { docker run --rm -i -v meduses_trajectories:/data alpine sh -c "cat > /data/$1"; }
+
+if in_volume $SAMPLE; then
+  echo "Trajectoires : déjà prêtes."
+elif [ -f "data/$SAMPLE" ]; then
+  echo "Chargement des trajectoires (une minute)…"
+  to_volume $SAMPLE < "data/$SAMPLE"
+  [ -f "data/$SAMPLE.index.json" ] && to_volume $SAMPLE.index.json < "data/$SAMPLE.index.json"
 else
-  echo "Téléchargement des trajectoires (3,4 Go, quelques minutes)…"
-  if curl -L --fail -# "$URL" | docker run --rm -i -v meduses_trajectories:/data alpine sh -c 'cat > /data/pelagia_trajectories.csv'; then
-    :
+  if [ -f "data/$FULL" ]; then
+    echo "Chargement du fichier des trajectoires (6,7 Go, quelques minutes)…"
+    to_volume $FULL < "data/$FULL"
   else
-    echo "Téléchargement impossible : le site démarre, mais les fusions de flowmaps ne marcheront pas."
-    echo "Mettre flowmap/pelagia_trajectories.csv (ou .csv.gz) puis relancer ce script."
-    docker run --rm -v meduses_trajectories:/data alpine rm -f /data/pelagia_trajectories.csv
+    echo "Téléchargement des trajectoires (6,7 Go, une seule fois, quelques minutes)…"
+    curl -L --fail -# "$URL" | to_volume $FULL || {
+      echo "Téléchargement impossible : le site démarre, mais les fusions de flowmaps ne marcheront pas."
+      echo "Mettre data/$FULL puis relancer ce script."
+      docker run --rm -v meduses_trajectories:/data alpine rm -f "/data/$FULL"
+    }
+  fi
+  if in_volume $FULL; then
+    echo "Préparation de l'échantillon de 100 trajectoires par observation (quelques minutes)…"
+    docker compose build api
+    docker run --rm --user root -v meduses_trajectories:/traj meduses-api \
+      python /app/backend/echantillon_v5.py "/traj/$FULL" "/traj/$SAMPLE" || {
+      echo "Préparation impossible (fichier incomplet ?) : le site démarre, mais les fusions ne marcheront pas."
+      docker run --rm -v meduses_trajectories:/data alpine rm -f "/data/$FULL" "/data/$SAMPLE" "/data/$SAMPLE.index.json"
+      echo "Relancer ce script pour recommencer."
+    }
+    docker run --rm -v meduses_trajectories:/data alpine rm -f "/data/$FULL" "/data/$FULL.index.json"
   fi
 fi
 

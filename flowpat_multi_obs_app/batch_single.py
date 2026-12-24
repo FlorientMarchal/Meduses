@@ -17,14 +17,14 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from flowpat.multi_obs import COLUMNS, merged_graph  # noqa: E402
+from flowpat.multi_obs import COLUMNS, MAX_DAYS, merged_graph  # noqa: E402
 
 
 def compute(job):
     """The graph of one observation, written to its file. Returns (record, summary or None, error or None)."""
-    record, frame, out = job
+    record, frame, out, max_days = job
     try:
-        graph = merged_graph(frame, [record])
+        graph = merged_graph(frame, [record], max_days=max_days)
         graph["meta"]["name"] = f"pelagia_{record}"
         graph["meta"]["group"] = {"observation_id": record}
         final = Path(out) / f"pelagia_{record}.json"
@@ -42,8 +42,31 @@ def compute(job):
         return record, None, f"{type(e).__name__}: {e}"
 
 
+def parquet_observations(path):
+    """(record, rows) for each observation of a parquet file whose observations are contiguous (read row group by row group)."""
+    import pyarrow.parquet as pq
+    parquet = pq.ParquetFile(path)
+    pending = None
+    for group in range(parquet.metadata.num_row_groups):
+        chunk = parquet.read_row_group(group, columns=COLUMNS).to_pandas()
+        if len(chunk) == 0:
+            continue
+        if pending is not None:
+            chunk = pd.concat([pending, chunk], ignore_index=True)
+        ids = chunk["observation_id"].to_numpy()
+        cuts = [0] + [i for i in range(1, len(ids)) if ids[i] != ids[i - 1]] + [len(ids)]
+        for a, b in zip(cuts[:-2], cuts[1:-1]):
+            yield ids[a], chunk.iloc[a:b]
+        pending = chunk.iloc[cuts[-2]:]
+    if pending is not None and len(pending):
+        yield pending["observation_id"].iloc[0], pending
+
+
 def observations(csv, chunksize=1_000_000):
     """(record, rows) for each observation of the CSV, which must be sorted by observation."""
+    if str(csv).endswith(".parquet"):
+        yield from parquet_observations(csv)
+        return
     pending = None
     for chunk in pd.read_csv(csv, usecols=COLUMNS, chunksize=chunksize):
         if pending is not None:
@@ -64,6 +87,7 @@ def main():
     parser.add_argument("-o", "--output", type=Path, required=True, help="output folder")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit", type=int, help="only the first N observations (test)")
+    parser.add_argument("--max-days", type=float, default=MAX_DAYS, help="trajectories are cut this many days before the observation")
     args = parser.parse_args()
     out = args.output
     out.mkdir(parents=True, exist_ok=True)
@@ -99,7 +123,7 @@ def main():
                 }
                 continue
             submitted += 1
-            running.append(pool.submit(compute, (record, frame, str(out))))
+            running.append(pool.submit(compute, (record, frame, str(out), args.max_days)))
             while len(running) >= args.workers * 2:  # do not hold every observation in memory
                 finished, _ = wait(running, return_when=FIRST_COMPLETED)
                 running = deque(f for f in running if f not in finished)

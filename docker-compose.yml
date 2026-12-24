@@ -21,6 +21,7 @@ services:
       start_period: 60s
 
   api:
+    image: meduses-api   # nom fixe : les scripts de lancement s'en servent, quel que soit le nom du dossier
     build:
       context: .
       dockerfile: deploy/Dockerfile.api
@@ -43,9 +44,9 @@ services:
       retries: 3
       start_period: 40s
     mem_limit: 12g   # les grosses fusions (60+ flowmaps) dépassaient 2 Go ; un calcul qui s'emballe reste tué sans faire tomber la machine
-    # Trajectoires (3 Go, non versionnées) : volume Docker rempli une fois pour toutes, voir deploy/README.md
+    # Trajectoires des fusions (0,6 Go, non versionnées) : volume Docker rempli une fois pour toutes, voir deploy/README.md
     environment:
-      TRAJECTORIES_CSV: /traj/pelagia_trajectories.csv
+      TRAJECTORIES_CSV: /traj/pelagia_sample100.parquet   # 100 trajectoires par observation (fusions)
     volumes:
       - trajectories:/traj:ro
       - multi:/app/flowmap/pelagia_multi   # cache des flowmaps fusionnés : conservé entre les reconstructions

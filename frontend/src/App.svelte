@@ -244,13 +244,40 @@
   let paneBusy = $state(forEachLetter(false))
   let paneNotice = $state(forEachLetter(''))
   let paneRefs = $state({})
-  // Les cartes de comparaison sont créées ligne par ligne : la ligne suivante attend que la précédente ait fini de charger
-  let shownRows = $state(1)
-  let rowCount = $derived(Math.ceil(sides.length / columns))
-  let mountedCount = $derived(Math.min(rowCount, shownRows) * columns)
-  let loadingRows = $derived(compare && shownRows < rowCount)
+  // Heatmap / flowmap : le changement de vue est appliqué carte après carte (le calcul des croisements est lourd)
+  let paneHeat = $state(forEachLetter(false))
+  let heatToken = 0
   $effect(() => {
-    if (!compare || shownRows >= rowCount) {
+    const value = showCrossHeat
+    sides.length
+    untrack(() => {
+      const token = ++heatToken
+      const order = [...sides]
+      const run = async () => {
+        for (const side of order) {
+          if (token !== heatToken) {
+            return
+          }
+          const mounted = sides.indexOf(side) < mountedCount
+          paneHeat[side] = value
+          if (mounted) {
+            await new Promise(resolve => setTimeout(resolve, 800))
+            for (let waited = 0; waited < 60 && token === heatToken && paneBusy[side]; waited++) {
+              await new Promise(resolve => setTimeout(resolve, 250))
+            }
+          }
+        }
+      }
+      run()
+    })
+  })
+  // Les cartes de comparaison sont créées ligne par ligne : la ligne suivante attend que la précédente ait fini de charger
+  let shownPanes = $state(1)
+  let rowCount = $derived(Math.ceil(sides.length / columns))
+  let mountedCount = $derived(Math.min(sides.length, shownPanes))
+  let loadingRows = $derived(compare && shownPanes < sides.length)
+  $effect(() => {
+    if (!compare || shownPanes >= sides.length) {
       return
     }
     const busy = sides.slice(0, mountedCount).some(side => paneBusy[side])
@@ -259,25 +286,62 @@
     }
     const timer = setTimeout(() => {
       if (!sides.slice(0, mountedCount).some(side => paneBusy[side])) {
-        shownRows++
+        shownPanes++
       }
     }, 300)
     return () => clearTimeout(timer)
   })
+  // Bouton « Stop » de la comparaison : annule ce qui charge, arrête les calculs du serveur et vide les cartes
+  // qui n'ont pas fini (les cartes déjà chargées restent)
+  let compareBusy = $derived(compare && (loadingRows || sides.some(side => paneBusy[side])))
+  function stopCompare() {
+    fetch(`${API}/stop`, { method: 'POST' }).catch(() => {})
+    sides.forEach((side, position) => {
+      const mounted = position < mountedCount
+      if (mounted && !paneBusy[side]) {
+        return
+      }
+      if (mounted) {
+        paneRefs[side]?.stopComputations()
+      }
+      paneSource[side] = 'period'
+      applied[side] = null
+      paneNotice[side] = ''
+    })
+    shownPanes = sides.length
+    arrangeNotice = 'Loading stopped'
+  }
   const rangesOf = list => list.map(range => `${range.y1}-${range.y2}:${range.m1}-${range.m2}`).join(',')
   // Fluidité : la carte qu'on manipule bouge seule en direct ; les autres suivent une fois le geste terminé,
   // l'une après l'autre, pour ne pas tout redessiner en même temps
   let lastZoom = $state(null)
   let paneZoom = $state({})
   let spreadTimers = []
+  let spreadToken = 0
+  let holding = false  // vrai tant qu'on tient la carte qu'on déplace (souris enfoncée, molette en cours)
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  // Les autres cartes suivent une par une : la suivante ne bouge qu'une fois la précédente redessinée
   function spreadZoom(from, transform) {
     spreadTimers.forEach(clearTimeout)
     spreadTimers = []
-    spreadTimers.push(setTimeout(() => {
-      lastZoom = transform
-      sides.filter(side => side !== from).forEach((side, order) => {
-        spreadTimers.push(setTimeout(() => { paneZoom[side] = transform }, order * 120))
-      })
+    const token = ++spreadToken
+    spreadTimers.push(setTimeout(async () => {
+      for (const side of sides.filter(side => side !== from)) {
+        while (holding && token === spreadToken) {
+          await pause(100)
+        }
+        if (token !== spreadToken) {
+          return
+        }
+        paneZoom[side] = transform
+        await pause(150)
+        for (let waited = 0; waited < 120 && token === spreadToken && paneBusy[side]; waited++) {
+          await pause(100)
+        }
+      }
+      if (token === spreadToken) {
+        lastZoom = transform
+      }
     }, 200))
   }
 
@@ -312,6 +376,30 @@
       paneNotice[side] = ''
     }
   }
+
+  // Connexion au serveur : un bandeau apparaît si l'API ne répond plus, et disparaît tout seul au retour
+  let offline = $state(false)
+  onMount(() => {
+    let misses = 0
+    let timer
+    const check = async () => {
+      if (document.visibilityState !== 'hidden') {
+        try {
+          const controller = new AbortController()
+          const timeout = setTimeout(() => controller.abort(), 6000)
+          const response = await fetch(`${API}/health`, { signal: controller.signal, cache: 'no-store' })
+          clearTimeout(timeout)
+          misses = response.ok ? 0 : misses + 1
+        } catch (e) {
+          misses++
+        }
+        offline = misses >= 2
+      }
+      timer = setTimeout(check, offline ? 3000 : 10000)
+    }
+    timer = setTimeout(check, 10000)
+    return () => clearTimeout(timer)
+  })
 
   let view = $state(null)
 
@@ -385,11 +473,19 @@
 
   let mapZoomed = $state(false)
   let canReset = $derived(
-    compare || selections.length > 0 || speciesSearch !== '' || flowChainSize > 0 || flowAll || mapZoomed || choiceList.length > 0 ||
+    compare || flowBusy || mapLoading || selections.length > 0 || speciesSearch !== '' || flowChainSize > 0 || flowAll || mapZoomed || choiceList.length > 0 ||
     !showFlowNeighbors || showCrossHeat || flowRadius !== 20 || flowWindow !== 2 || flowOpacity !== 1
   )
 
   function resetAll() {
+    // Tout arrêter d'abord : requêtes du navigateur, calculs du serveur, cartes de comparaison en cours de chargement
+    sides.forEach((side, position) => {
+      if (position < mountedCount) {
+        paneRefs[side]?.stopComputations()
+      }
+    })
+    carte.stopComputations()
+    carte.clearZone()
     if (flowChainSize > 0 || flowAll) {
       carte.exitFlowmap()
     }
@@ -472,7 +568,7 @@
     untrack(() => {
       sides = ['A', 'B']
       columns = 2
-      shownRows = 1
+      shownPanes = 1
       paneSource = forEachLetter('period')
       applied = forEachLetter(null)
       paneNotice = forEachLetter('')
@@ -525,6 +621,7 @@
 <svelte:window onkeydown={onKeyDown} />
 
 <div class="page">
+  {#if offline}<div class="offline" role="alert">Connection to the server lost. Retrying…</div>{/if}
   <header>
     <h1>Jellyfish Dynamics</h1>
     <div class="logos">
@@ -799,6 +896,8 @@
             title="Add a new row of maps">+ Add a row</button>
           <button type="button" disabled={sides.length + sides.length / columns > LETTERS.length || columns >= 6} onclick={addColumn}
             title="Add a new column of maps">+ Add a column</button>
+          {#if compareBusy}<button type="button" class="stop-compare" onclick={stopCompare}
+            title="Stop loading the maps and the server computations">■ Stop</button>{/if}
           {#if arrangeNotice}<span class="arrange-notice">{arrangeNotice}</span>{/if}
         </div>
         <div class="stage" class:scrolling={sides.length / columns > 2} style="--columns: {columns}">
@@ -809,10 +908,15 @@
           {@const isLeft = position % columns < columns / 2}
           {@const startsRow = position % columns === 0}
           <div class="pane" class:waiting={paneSource[side] === 'period'}>
-            <Carte bind:this={paneRefs[side]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide={isLeft ? 'left' : 'right'}
+            <svelte:boundary onerror={e => console.error('pane', e)}>
+            <Carte bind:this={paneRefs[side]} {dark} source={applied[side]?.source ?? null} title={applied[side]?.label ?? ''} legendSide="left"
               readonly wheelNeedsCtrl={sides.length / columns > 2} {species} {ranges} bind:loading={paneBusy[side]}
-              {showCrossHeat} {showFlowNeighbors} {flowRadius} {flowWindow} {flowOpacity}
-              syncTransform={paneZoom[side] ?? lastZoom} onzoomed={transform => spreadZoom(side, transform)} />
+              showCrossHeat={paneHeat[side]} {showFlowNeighbors} {flowRadius} {flowWindow} {flowOpacity}
+              syncTransform={paneZoom[side] ?? lastZoom} onzoomed={transform => spreadZoom(side, transform)} ongesture={state => { holding = state }} />
+              {#snippet failed(error, reset)}
+                <div class="pane-failed"><p>This map could not be displayed.</p><button onclick={reset}>Retry</button></div>
+              {/snippet}
+            </svelte:boundary>
             <SideCard {side} onRight={!isLeft} centered={paneSource[side] === 'period'} bind:source={paneSource[side]} choices={choiceList}
               notice={paneNotice[side]} onshow={() => showSide(side)} />
             {#if sides.length > columns && startsRow}
@@ -829,9 +933,14 @@
       </div>
     {/if}
     <div class="pane" class:gone={compare}>
+    <svelte:boundary onerror={e => console.error('map', e)}>
     <Carte {dark} bind:lassoMode bind:this={carte} bind:view bind:flowList bind:candidateCount bind:flowTotal bind:flowAll bind:flowBusy bind:flowAllCount bind:flowMonthMax bind:flowMonthCount bind:flowZone
       bind:choiceList bind:activeChoice bind:zoomed={mapZoomed} bind:loading={mapLoading} bind:blocked={mapBlocked} bind:editing bind:choiceModified bind:flowNotice bind:canUndo bind:canRedo
       {species} {splitMonths} {showFlowNeighbors} {showCrossHeat} {flowRadius} {flowWindow} {flowOpacity} {ranges} selectionLabels={selections.map(selectionLabel)} />
+      {#snippet failed(error, reset)}
+        <div class="pane-failed"><p>The map hit an error.</p><button onclick={reset}>Reload the map</button></div>
+      {/snippet}
+    </svelte:boundary>
     </div>
   </main>
 
@@ -1102,6 +1211,7 @@
   .stage-actions { display: flex; flex: none; gap: 0.5rem; align-items: center; justify-content: center; flex-wrap: wrap; }
   .stage-actions button { width: auto; margin: 0; padding: 0.35rem 0.9rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; }
   .stage-actions button:hover:not(:disabled) { border-color: #31a5fa; }
+  .stage-actions button.stop-compare { border-color: #e5534b; color: #e5534b; }
   .stage-actions button:disabled { opacity: 0.5; cursor: default; }
   .arrange-notice { background: var(--overlay-strong); color: var(--text); padding: 0.3rem 0.7rem; border-radius: 999px; font-size: 0.8rem; }
   .remove-row { position: absolute; top: 10px; right: 10px; z-index: 10; width: auto; margin: 0; padding: 0.45rem 0.9rem; border: 1px solid var(--border); border-radius: 999px; background: var(--overlay-strong); color: var(--text); font-size: 0.85rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
@@ -1318,4 +1428,6 @@
     }
     .map-area { height: 60vh; }
   }
+  .pane-failed { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; height:100%; min-height:160px; font-size:13px; opacity:.8 }
+  .offline { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 1000; padding: 6px 16px; border-radius: 0 0 8px 8px; background: #b3261e; color: #fff; font-size: 13px }
 </style>

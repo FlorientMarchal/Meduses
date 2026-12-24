@@ -3,14 +3,14 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY deploy/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
-# Fusion de graphes (optionnelle, nécessite aussi flowmap/pelagia_trajectories.csv monté en volume) :
+# Fusion de graphes (optionnelle, nécessite aussi data/pelagia_sample100.parquet monté en volume) :
 #   docker compose build --build-arg WITH_MERGE=1 api
 ARG WITH_MERGE=0
 COPY flowpat_multi_obs_app/requirements.txt /tmp/requirements-merge.txt
 RUN if [ "$WITH_MERGE" = "1" ]; then pip install --no-cache-dir -r /tmp/requirements-merge.txt; fi
 COPY backend backend
 COPY flowpat_multi_obs_app flowpat_multi_obs_app
-COPY flowmap/pelagia_graphs_v3 flowmap/pelagia_graphs_v3
+COPY flowmap/pelagia_graphs_v5 flowmap/pelagia_graphs_v5
 RUN useradd -r app && mkdir -p flowmap/pelagia_multi && chown -R app /app/flowmap/pelagia_multi
 USER app
 WORKDIR /app/backend

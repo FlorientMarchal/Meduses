@@ -42,17 +42,17 @@ Projet LIRMM / MARBEC.
 |---|---|
 | `frontend/` | Interface : Svelte 5 + d3 + Vite. `src/App.svelte` (panneau et comparaison), `src/lib/Carte.svelte` (carte, flux, heatmap des croisements), `src/lib/exportMap.js` (export), `src/lib/colors.js` (palettes clair / sombre) |
 | `backend/` | API FastAPI (`main.py`), script d'import des observations dans MySQL avec calcul des cellules H3 (`calcul_h3.py`), zones (`zones.json`) et leur précalcul (`precalcul_zones.py`) |
-| `flowmap/` | Bibliothèque `flowpat-layout` (calcul des flux dans le navigateur) et graphes précalculés `pelagia_graphs_v3/` (un JSON par observation). Non versionnés : `pelagia_trajectories.csv` (trajectoires, 3,4 Go) et `pelagia_multi/` (cache des flowmaps fusionnés, créé par le serveur) |
+| `flowmap/` | Bibliothèque `flowpat-layout` (calcul des flux dans le navigateur) et graphes précalculés `pelagia_graphs_v5/` (un JSON par observation). Non versionné : `pelagia_multi/` (cache des flowmaps fusionnés, créé par le serveur) |
 | `flowpat_multi_obs_app/` | Pipeline Python (trajectoires → graphe) : regroupe plusieurs observations à la demande pour le serveur, et régénère les graphes individuels (`batch_single.py`) |
-| `data/` | Le fichier source des observations (`BD_Cnidaria_Ctenophora.csv`, non versionné) |
+| `data/` | Non versionnés : le fichier source des observations (`BD_Cnidaria_Ctenophora.csv`) et les trajectoires des fusions (`pelagia_sample100.parquet`) |
 | `deploy/` | Installation Docker (nginx + API + MySQL), voir `deploy/README.md` ; `docker-compose.yml` est à la racine |
 | `docs/` | Guide d'installation pour les utilisateurs (`installation.pdf`) |
 
 ## Démarrage rapide (sans ligne de commande)
 
 Installer Docker Desktop, télécharger le projet (**Code → Download ZIP** sur GitHub), le décompresser, puis
-double-cliquer sur `Lancer le site.command` (Mac) ou `Lancer le site.bat` (Windows). Les trajectoires sont téléchargées
-au premier lancement et le site s'ouvre sur http://localhost:8080. Guide pas à pas : [docs/installation.pdf](docs/installation.pdf).
+double-cliquer sur `Lancer le site.command` (Mac) ou `Lancer le site.bat` (Windows). Les trajectoires des fusions sont préparées
+au premier lancement (téléchargement de 6,7 Go, une seule fois) et le site s'ouvre sur http://localhost:8080. Guide pas à pas : [docs/installation.pdf](docs/installation.pdf).
 
 ## Installation pour le développement
 
@@ -97,10 +97,11 @@ double-cliquer ci-dessus), puis http://localhost:8080. Voir [deploy/README.md](d
 
 - Les flowmaps sont calculées dans le navigateur (Web Workers) à partir des graphes JSON : la première
   vue d'un mois entier peut prendre une vingtaine de secondes, ensuite le résultat est mis en cache.
-- Les graphes utilisés sont ceux de `flowmap/pelagia_graphs_v3/` (100 trajectoires par flowmap, jusqu'à 90 jours).
-- `flowmap/pelagia_trajectories.csv` (3,4 Go, trajectoires brutes) n'est **pas** versionné. L'affichage des flowmaps
-  n'en a pas besoin, mais la fusion de plusieurs flowmaps oui : le script de lancement le télécharge une fois (voir
-  `deploy/README.md`).
+- Les graphes utilisés sont ceux de `flowmap/pelagia_graphs_v5/` : 100 trajectoires par flowmap, jusqu'à 150 jours. Les
+  trajectoires gardées sont listées dans `backend/trajectoires_v5.json.gz` (une observation qui en a moins de 100 les garde toutes).
+- `data/pelagia_sample100.parquet` (0,6 Go, ces trajectoires) n'est **pas** versionné. L'affichage des flowmaps n'en a pas
+  besoin, mais la fusion de plusieurs flowmaps oui : le script de lancement le fabrique une fois à partir du fichier complet
+  des trajectoires (`pelagia_cleaned.parquet`, 6,7 Go, téléchargé puis supprimé), voir `deploy/README.md`.
 - Le site a besoin du backend et de MySQL : il ne peut pas être publié tel quel sur GitHub Pages (l'API est appelée
   sur `http://127.0.0.1:8001`).
 - Cette branche ne contient que ce que le site utilise. Le code complet, avec les options non affichées (hexagones,

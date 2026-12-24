@@ -40,16 +40,16 @@ LIRMM / MARBEC project.
 |---|---|
 | `frontend/` | User interface: Svelte 5 + d3 + Vite. `src/App.svelte` (panel and comparison), `src/lib/Carte.svelte` (map, flows, heatmap of crossings), `src/lib/exportMap.js` (export), `src/lib/colors.js` (light / dark palettes) |
 | `backend/` | FastAPI API (`main.py`), the script importing the observations into MySQL with H3 cell computation (`calcul_h3.py`), the zones (`zones.json`) and their precomputation (`precalcul_zones.py`) |
-| `flowmap/` | `flowpat-layout` library (flow computation in the browser) and precomputed graphs `pelagia_graphs_v3/` (one JSON per observation). Not versioned: `pelagia_trajectories.csv` (trajectories, 3.4 GB) and `pelagia_multi/` (cache of merged flowmaps, created by the server) |
+| `flowmap/` | `flowpat-layout` library (flow computation in the browser) and precomputed graphs `pelagia_graphs_v5/` (one JSON per observation). Not versioned: `pelagia_multi/` (cache of merged flowmaps, created by the server) |
 | `flowpat_multi_obs_app/` | Python pipeline (trajectories → graph): merges several observations on demand for the server, and regenerates the single graphs (`batch_single.py`) |
-| `data/` | The observations source file (`BD_Cnidaria_Ctenophora.csv`, not versioned) |
+| `data/` | Not versioned: the observations source file (`BD_Cnidaria_Ctenophora.csv`) and the trajectories used by merges (`pelagia_sample100.parquet`) |
 | `deploy/` | Docker setup (nginx + API + MySQL), see `deploy/README.md`; `docker-compose.yml` is at the root |
 | `docs/` | Installation guide for users (`installation.pdf`) |
 
 ## Quick start (no command line)
 
 Install Docker Desktop, download the project (**Code → Download ZIP** on GitHub), unzip it, then double-click
-`Lancer le site.command` (Mac) or `Lancer le site.bat` (Windows). The trajectories are downloaded on the first run
+`Lancer le site.command` (Mac) or `Lancer le site.bat` (Windows). The trajectories used by merges are prepared on the first run (6.7 GB download, once)
 and the site opens on http://localhost:8080. Step-by-step guide: [docs/installation.pdf](docs/installation.pdf).
 
 ## Installation for development
@@ -95,9 +95,11 @@ then open http://localhost:8080. See [deploy/README.md](deploy/README.md).
 
 - Flowmaps are computed in the browser (Web Workers) from the JSON graphs: the first display of a whole month can
   take about twenty seconds, then the result is cached.
-- The graphs used are those in `flowmap/pelagia_graphs_v3/` (100 trajectories per flowmap, up to 90 days).
-- `flowmap/pelagia_trajectories.csv` (3.4 GB, the raw trajectories) is **not** versioned. The displayed flowmaps do
-  not need it, but merging several flowmaps does: the launch script downloads it once (see `deploy/README.md`).
+- The graphs used are those in `flowmap/pelagia_graphs_v5/`: 100 trajectories per flowmap, up to 150 days. The trajectories
+  kept are listed in `backend/trajectoires_v5.json.gz` (an observation that has fewer than 100 trajectories keeps all of them).
+- `data/pelagia_sample100.parquet` (0.6 GB, those trajectories) is **not** versioned. The displayed flowmaps do not need it,
+  but merging several flowmaps does: the launch script builds it once from the full trajectories file
+  (`pelagia_cleaned.parquet`, 6.7 GB, downloaded then deleted), see `deploy/README.md`.
 - The site needs the backend and MySQL: it cannot be published as is on GitHub Pages (the API is called on
   `http://127.0.0.1:8001`).
 - This branch only contains what the site uses. The complete code, with the options that are not shown (hexagons,

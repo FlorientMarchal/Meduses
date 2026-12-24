@@ -2,18 +2,21 @@
 
 ## Démarrage rapide sur un ordinateur
 
-1. Installer Docker Desktop. Récupérer le projet sans ligne de commande : sur la page GitHub du dépôt, bouton vert
+1. Prévoir 15 Go de disque libre pendant l'installation (≈ 5 Go ensuite) et donner au moins 8 Go de mémoire à Docker
+   Desktop (Settings → Resources) : les plus gros regroupements de flowmaps en ont besoin. Installer Docker Desktop. Récupérer le projet sans ligne de commande : sur la page GitHub du dépôt, bouton vert
    **Code → Download ZIP**, puis décompresser (ou utiliser l'application GitHub Desktop).
-2. Le fichier des trajectoires (3,4 Go, hors git) est téléchargé automatiquement depuis le partage Seafile du LIRMM.
-   Pour l'éviter, le copier dans `flowmap/` : `pelagia_trajectories.csv`, ou sa version
-   compressée `pelagia_trajectories.csv.gz` (environ 0,5 Go : `gzip -k flowmap/pelagia_trajectories.csv`).
-   Il peut aussi se télécharger : `TRAJECTORIES_URL=https://… ./deploy/lancer.sh`.
+2. Les fusions de flowmaps utilisent 100 trajectoires par observation (0,6 Go). Elles se fabriquent une seule fois à partir
+   du fichier complet des trajectoires (`pelagia_cleaned.parquet`, 6,7 Go, hors git), téléchargé automatiquement depuis
+   le partage Seafile du LIRMM, et de la liste `backend/trajectoires_v5.json.gz` (dans git, donc le même échantillon pour
+   tout le monde). Le fichier complet est supprimé ensuite. Pour éviter le téléchargement, copier `pelagia_cleaned.parquet`
+   dans `data/` (ou directement `pelagia_sample100.parquet` et son `.index.json`). Autre adresse :
+   `TRAJECTORIES_URL=https://… ./deploy/lancer.sh`.
 3. Double-cliquer sur `Lancer le site.command` (Mac) ou `Lancer le site.bat` (Windows), ou lancer `./deploy/lancer.sh`.
    Le site s'ouvre sur http://localhost:8080.
 
 Le script crée les volumes Docker, charge les trajectoires une seule fois et lance le site. Les lancements suivants
-sont instantanés. Pour transférer les trajectoires : une release GitHub accepte des fichiers jusqu'à 2 Go (donc le
-`.csv.gz`), alors qu'un fichier normal du dépôt est limité à 100 Mo et que Git LFS gratuit ne donne que 1 Go.
+sont instantanés. Les graphes des flowmaps (`flowmap/pelagia_graphs_v5/`, 71 Mo compressés) sont dans git, seules les
+trajectoires des fusions se préparent. À la main : `python backend/echantillon_v5.py entrée.parquet sortie.parquet`.
 
 Le site complet (interface + API + base MySQL) se lance avec Docker, **sans modifier le code de l'application**.
 
@@ -35,13 +38,14 @@ Le premier démarrage importe la base (`deploy/db/`) : compter 1 à 2 minutes. P
 
 ## Trajectoires (fusion de graphes)
 
-`flowmap/pelagia_trajectories.csv` (3 Go) n'est pas dans l'image. Il est stocké dans le volume Docker
+`data/pelagia_sample100.parquet` (0,6 Go) n'est pas dans l'image. Il est stocké dans le volume Docker
 `meduses_trajectories`, à remplir une fois (sans partage de dossier Docker Desktop) :
 
 ```bash
 docker volume create meduses_trajectories
 docker create --name traj-loader -v meduses_trajectories:/data meduses-api
-docker cp flowmap/pelagia_trajectories.csv traj-loader:/data/pelagia_trajectories.csv
+docker cp data/pelagia_sample100.parquet traj-loader:/data/pelagia_sample100.parquet
+docker cp data/pelagia_sample100.parquet.index.json traj-loader:/data/pelagia_sample100.parquet.index.json
 docker rm traj-loader
 ```
 
@@ -55,7 +59,7 @@ Sauvegarde du cache sur le disque (`flowmap/pelagia_multi/`, hors dépôt) : `./
 | Service | Rôle |
 |---|---|
 | `web` | nginx : sert le site statique (`frontend/dist`) et redirige `/api/` vers l'API (même origine, donc pas de CORS) |
-| `api` | FastAPI/uvicorn (`backend/main.py`) avec les graphes `flowmap/pelagia_graphs_v3` |
+| `api` | FastAPI/uvicorn (`backend/main.py`) avec les graphes `flowmap/pelagia_graphs_v5` |
 | `db` | MySQL 8, base `meduses` (schéma + données importés depuis `deploy/db/`) |
 
 Le backend cherche MySQL sur `127.0.0.1:8889` par défaut (variables `DB_HOST`, `DB_PORT`, etc.). `api` partage le
@@ -88,7 +92,7 @@ de `web` est exposé.
 - **Mot de passe MySQL** : `root` / `root` par défaut. Pour en changer, modifier `MYSQL_ROOT_PASSWORD` et le healthcheck
   dans `docker-compose.yml`, et donner la même valeur à `DB_PASSWORD` dans l'environnement du service `api`. La base
   n'est pas exposée hors du réseau Docker, mais ne publiez jamais le port 8889.
-- **Fusion de graphes** (`POST /api/flowmap-merge`) : nécessite `flowmap/pelagia_trajectories.csv` (3,4 Go, non versionné)
+- **Fusion de graphes** (`POST /api/flowmap-merge`) : nécessite `data/pelagia_sample100.parquet` (0,6 Go, non versionné)
   et les dépendances scientifiques. Décommenter le volume dans `docker-compose.yml` et construire avec
   `docker compose build --build-arg WITH_MERGE=1 api`. Sans cela, le reste du site fonctionne et la fusion renvoie une erreur.
-- Les graphes `flowmap/pelagia_graphs_v3` sont inclus dans l'image `api`.
+- Les graphes `flowmap/pelagia_graphs_v5` sont inclus dans l'image `api`.

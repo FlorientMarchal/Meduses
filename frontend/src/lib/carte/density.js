@@ -5,16 +5,17 @@ const HEAT_BANDWIDTH = 16
 const HEAT_LEVELS = [0.02, 0.05, 0.09, 0.14, 0.2, 0.27, 0.35, 0.44, 0.54, 0.64, 0.74, 0.84, 0.92]
 const HEAT_OPACITY = 0.5
 const HEAT_MARGIN = 200
+const HEAT_BIN = 2
 
 function addMapPositions(crossings, projection) {
   if (crossings.mapProjection !== projection) {
     crossings.mapProjection = projection
-    crossings.mapX = []
-    crossings.mapY = []
+    crossings.mapX = new Float32Array(crossings.n)
+    crossings.mapY = new Float32Array(crossings.n)
     for (let number = 0; number < crossings.n; number++) {
       const position = projection([crossings.lon[number], crossings.lat[number]])
-      crossings.mapX.push(position[0])
-      crossings.mapY.push(position[1])
+      crossings.mapX[number] = position[0]
+      crossings.mapY[number] = position[1]
     }
   }
 }
@@ -24,13 +25,31 @@ export function drawCrossHeat(target, crossings, projection, transform, box) {
   const width = box.x1 - box.x0
   const height = box.y1 - box.y0
 
-  const pointsOnScreen = []
+  // Les croisements sont d'abord regroupés par case de 2 px : le calcul de densité reçoit ainsi quelques
+  // dizaines de milliers de points au lieu de plusieurs millions, pour le même dessin
+  const gridWidth = Math.ceil((width + 2 * HEAT_MARGIN) / HEAT_BIN) + 1
+  const gridHeight = Math.ceil((height + 2 * HEAT_MARGIN) / HEAT_BIN) + 1
+  const grid = new Float64Array(gridWidth * gridHeight)
+  const k = transform.k
+  const shiftX = transform.x - box.x0 + HEAT_MARGIN
+  const shiftY = transform.y - box.y0 + HEAT_MARGIN
+  const mapX = crossings.mapX
+  const mapY = crossings.mapY
+  const weights = crossings.w
   for (let number = 0; number < crossings.n; number++) {
-    const x = crossings.mapX[number] * transform.k + transform.x - box.x0
-    const y = crossings.mapY[number] * transform.k + transform.y - box.y0
-    const farAway = x < -HEAT_MARGIN || x > width + HEAT_MARGIN || y < -HEAT_MARGIN || y > height + HEAT_MARGIN
-    if (!farAway) {
-      pointsOnScreen.push({ x: x, y: y, weight: crossings.w[number] })
+    const column = Math.floor((mapX[number] * k + shiftX) / HEAT_BIN)
+    const row = Math.floor((mapY[number] * k + shiftY) / HEAT_BIN)
+    if (column >= 0 && column < gridWidth && row >= 0 && row < gridHeight) {
+      grid[row * gridWidth + column] += weights[number]
+    }
+  }
+  const pointsOnScreen = []
+  for (let row = 0; row < gridHeight; row++) {
+    for (let column = 0; column < gridWidth; column++) {
+      const weight = grid[row * gridWidth + column]
+      if (weight > 0) {
+        pointsOnScreen.push({ x: (column + 0.5) * HEAT_BIN - HEAT_MARGIN, y: (row + 0.5) * HEAT_BIN - HEAT_MARGIN, weight: weight })
+      }
     }
   }
 
