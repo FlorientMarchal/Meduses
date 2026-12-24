@@ -39,11 +39,12 @@ Le premier démarrage importe la base (`deploy/db/`) : compter 1 à 2 minutes. P
   et `HEAVY_QUEUE` (requêtes en attente, 128 par défaut).
 - Une zone trop grande pour `/api/stations` ou `/api/calendar` est refusée (`400`) avant tout calcul, de même qu'une fusion
   dont l'estimation de mémoire est énorme (plus de 150 Go, `422`).
-- Une fusion de graphes est tuée après 30 minutes (`MERGE_TIMEOUT`). Le bouton « Stop » de l'interface annule les
+- Une fusion de graphes est tuée après 30 minutes (constante `MERGE_TIMEOUT` de `backend/main.py`). Le bouton « Stop » de l'interface annule les
   requêtes en cours et appelle `POST /api/stop` avec les identifiants des fusions lancées depuis la page : seules celles-là
   sont arrêtées (un appel sans identifiant ne fait rien).
 - Le cache des fusions est nettoyé toutes les 10 minutes : calculs abandonnés (`.work`) et échecs mémorisés (`.failed`) trop
-  anciens, dossiers vides.
+  anciens, dossiers vides. Il est aussi gardé sous 4 Go (`CACHE_MAX_GB`) : les entrées les moins récemment utilisées partent
+  d'abord, y compris les fusions précalculées des zones (elles se recalculent à la demande).
 - nginx résout le nom `db` à chaque requête : recréer le conteneur `db` ne demande plus de redémarrer `web`.
 - Journaux Docker limités à 3 fichiers de 10 Mo par service, et `no-new-privileges` sur `api` et `web`.
 - Les versions des dépendances sont figées (`deploy/requirements.txt` et `deploy/constraints-merge.txt`) : une

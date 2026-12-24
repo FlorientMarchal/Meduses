@@ -56,7 +56,7 @@ and the site opens on http://localhost:8080. Step-by-step guide: [docs/installat
 
 ## Installation for development
 
-Requirements: Python 3, Node.js, MySQL (for example through MAMP, port 8889).
+Requirements: Python 3, Node.js 22.12 or later, MySQL (for example through MAMP, port 8889).
 
 ### 1. Database
 

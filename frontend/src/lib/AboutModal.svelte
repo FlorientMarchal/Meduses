@@ -48,7 +48,9 @@
         Ctrl + Shift + Z), step back through your choices and selections.</li>
       <li>Compare: a grid of maps, each showing a saved choice. Add rows and columns, or press One year per
         column to place your choices automatically (one month per row). All the maps zoom and move together.
-        With more than two rows, the page scrolls: use Ctrl or Cmd + wheel to zoom.</li>
+        With more than two rows, the page scrolls: use Ctrl or Cmd + wheel to zoom. Each loaded map takes a
+        lot of memory: above 24 maps the page asks for confirmation, and the maps that do not fit (36 at
+        most) are greyed out instead of being loaded.</li>
       <li>Opacity: the slider under the date window makes the flowmaps more or less transparent.</li>
       <li>Export: save the map, or all the compared maps, as PNG or SVG with its legend and an
         optional title line.</li>

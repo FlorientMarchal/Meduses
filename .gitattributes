@@ -1,0 +1,2 @@
+# Le fichier de lancement Windows doit avoir des fins de ligne CRLF, y compris dans le ZIP téléchargé depuis GitHub
+*.bat text eol=crlf

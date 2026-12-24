@@ -53,5 +53,6 @@ else
 fi
 
 docker compose up -d --build
-PORT=${WEB_PORT:-8080}
-echo "Site : http://localhost:$PORT  (le premier démarrage importe la base : 1 à 2 minutes)"
+# Port publié par Docker : celui de WEB_PORT (dans l'environnement ou dans le fichier .env), sinon 8080
+PORT=$(docker compose port web 80 2>/dev/null | head -n 1 | sed 's/.*://')
+echo "Site : http://localhost:${PORT:-8080}  (le premier démarrage importe la base : 1 à 2 minutes)"

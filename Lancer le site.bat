@@ -1,6 +1,8 @@
 @echo off
-rem Double-clic sur Windows : lance le site (Docker Desktop doit etre installe et ouvert).
+rem Double-clic sur Windows : lance le site. Docker Desktop doit etre installe et ouvert.
+setlocal
 cd /d "%~dp0"
+if not exist docker-compose.yml (echo Dossier incomplet : decompresser tout le ZIP, puis relancer ce fichier depuis le dossier decompresse. & pause & exit /b 1)
 docker info >nul 2>&1 || (echo Docker n'est pas lance : ouvrir Docker Desktop puis relancer. & pause & exit /b 1)
 docker volume create meduses_trajectories >nul
 docker volume create meduses_multi >nul
@@ -34,6 +36,17 @@ if errorlevel 1 (
   )
 )
 docker compose up -d --build
-echo Site : http://localhost:8080  ^(le premier demarrage prend 1 a 2 minutes^)
-start http://localhost:8080
+if errorlevel 1 (
+  echo Le demarrage a echoue : lire les messages ci-dessus, puis relancer.
+  pause
+  exit /b 1
+)
+rem Port publie par Docker : celui de WEB_PORT dans l'environnement ou dans le fichier .env, sinon 8080
+rem ADDR commence a :8080 pour que la ligne for suivante ait toujours un port a lire
+set PORT=8080
+set ADDR=:8080
+for /f "delims=" %%a in ('docker compose port web 80 2^>nul') do set ADDR=%%a
+for %%p in (%ADDR::= %) do set PORT=%%p
+echo Site : http://localhost:%PORT%  ^(le premier demarrage prend 1 a 2 minutes^)
+start http://localhost:%PORT%
 pause

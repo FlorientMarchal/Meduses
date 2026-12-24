@@ -58,7 +58,7 @@ au premier lancement (téléchargement de 6,7 Go, une seule fois) et le site s'o
 
 ## Installation pour le développement
 
-Prérequis : Python 3, Node.js, MySQL (par exemple via MAMP, port 8889).
+Prérequis : Python 3, Node.js 22.12 ou plus récent, MySQL (par exemple via MAMP, port 8889).
 
 ### 1. Base de données
 
